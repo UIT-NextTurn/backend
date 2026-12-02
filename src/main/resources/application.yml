@@ -137,6 +137,10 @@ nextturn:
       max-total-subscribers: ${SSE_MAX_TOTAL_SUBSCRIBERS:6000}
     replay:
       buffer-size: ${SSE_REPLAY_BUFFER_SIZE:100}
+    rate-limit:
+      max-per-user-per-minute: ${SSE_RATE_LIMIT_MAX_PER_USER_PER_MINUTE:10}
+      max-per-ip-per-minute: ${SSE_RATE_LIMIT_MAX_PER_IP_PER_MINUTE:20}
+      window-seconds: ${SSE_RATE_LIMIT_WINDOW_SECONDS:60}
 
 # -------------------------------------------------------------------
 # Structured Logging Pattern (MDC traceId & tenantCode)

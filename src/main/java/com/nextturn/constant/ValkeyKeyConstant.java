@@ -322,4 +322,28 @@ public final class ValkeyKeyConstant {
     public static String sseStreamTokenKey(String token) {
         return SSE_STREAM_TOKEN_PREFIX + (token != null ? token.trim() : "");
     }
+
+    /**
+     * Key prefix for the per-user fixed-window counter limiting dashboard SSE stream requests (10/user/min).
+     */
+    public static final String SSE_RATE_LIMIT_USER_PREFIX = "nextturn:sse:ratelimit:user:";
+
+    /**
+     * Key prefix for the per-IP fixed-window counter limiting dashboard SSE stream requests (20/IP/min).
+     */
+    public static final String SSE_RATE_LIMIT_IP_PREFIX = "nextturn:sse:ratelimit:ip:";
+
+    /**
+     * Formats the Redis key for the per-user dashboard SSE rate-limit counter.
+     */
+    public static String sseRateLimitUserKey(String userId) {
+        return SSE_RATE_LIMIT_USER_PREFIX + (userId != null ? userId.trim() : "");
+    }
+
+    /**
+     * Formats the Redis key for the per-IP dashboard SSE rate-limit counter.
+     */
+    public static String sseRateLimitIpKey(String clientIp) {
+        return SSE_RATE_LIMIT_IP_PREFIX + (clientIp != null ? clientIp.trim() : "");
+    }
 }
