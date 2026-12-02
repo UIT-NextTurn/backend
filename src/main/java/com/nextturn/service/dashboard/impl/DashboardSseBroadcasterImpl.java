@@ -9,6 +9,7 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
@@ -27,9 +28,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -64,6 +68,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
     private SseEventReplayBuffer<DashboardSseEventResponse> tenantReplayBuffer;
     private SseEventReplayBuffer<DashboardSseEventResponse> platformReplayBuffer;
+    private SseHeartbeatExecutor heartbeatExecutor;
 
     @Autowired
     public DashboardSseBroadcasterImpl(
@@ -117,6 +122,11 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             this.clock = clock;
             rebuildReplayBuffers();
         }
+    }
+
+    @Autowired(required = false)
+    public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
+        this.heartbeatExecutor = heartbeatExecutor;
     }
 
     private void rebuildReplayBuffers() {
@@ -330,7 +340,8 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         platformReplayBuffer.sweepExpiredChannels();
         sweepExpiredObservations();
 
-        int sent = 0;
+        List<Runnable> heartbeatTasks = new ArrayList<>();
+        AtomicInteger sent = new AtomicInteger(0);
         for (Map.Entry<String, Set<SseEmitter>> entry : tenantEmitters.entrySet()) {
             String key = entry.getKey();
             Set<SseEmitter> listeners = entry.getValue();
@@ -338,21 +349,31 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                 continue;
             }
             for (SseEmitter emitter : listeners) {
-                if (sendHeartbeat(emitter, key)) {
-                    sent++;
-                } else {
-                    removeTenantEmitter(key, emitter);
-                }
+                heartbeatTasks.add(() -> {
+                    if (sendHeartbeat(emitter, key)) {
+                        sent.incrementAndGet();
+                    } else {
+                        removeTenantEmitter(key, emitter);
+                    }
+                });
             }
         }
         for (SseEmitter emitter : platformEmitters) {
-            if (sendHeartbeat(emitter, PLATFORM_CHANNEL_KEY)) {
-                sent++;
-            } else {
-                removePlatformEmitter(emitter);
-            }
+            heartbeatTasks.add(() -> {
+                if (sendHeartbeat(emitter, PLATFORM_CHANNEL_KEY)) {
+                    sent.incrementAndGet();
+                } else {
+                    removePlatformEmitter(emitter);
+                }
+            });
         }
-        return sent;
+
+        if (heartbeatExecutor != null && !heartbeatTasks.isEmpty()) {
+            heartbeatExecutor.sendAll(heartbeatTasks);
+        } else {
+            heartbeatTasks.forEach(Runnable::run);
+        }
+        return sent.get();
     }
 
     private boolean sendHeartbeat(SseEmitter emitter, String scopeKey) {

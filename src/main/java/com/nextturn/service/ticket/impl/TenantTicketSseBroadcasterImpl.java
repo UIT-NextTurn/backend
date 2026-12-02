@@ -10,6 +10,7 @@ import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.ReplayPlan;
+import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
@@ -29,11 +30,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -69,6 +72,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
     private Duration replayRetention = DEFAULT_TICKET_RETENTION;
     private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
     private SseEventReplayBuffer<TicketQueueEventResponse> replayBuffer;
+    private SseHeartbeatExecutor heartbeatExecutor;
 
     @Autowired
     public TenantTicketSseBroadcasterImpl(@Autowired(required = false) TenantTicketQueryService ticketQueryService) {
@@ -117,6 +121,11 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
             this.clock = clock;
             rebuildReplayBuffer();
         }
+    }
+
+    @Autowired(required = false)
+    public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
+        this.heartbeatExecutor = heartbeatExecutor;
     }
 
     private void rebuildReplayBuffer() {
@@ -356,7 +365,8 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         replayBuffer.sweepExpiredChannels();
         sweepExpiredTicketObservations();
 
-        int sent = 0;
+        List<Runnable> heartbeatTasks = new ArrayList<>();
+        AtomicInteger sent = new AtomicInteger(0);
         for (Map.Entry<String, ConcurrentHashMap<String, Set<SseEmitter>>> queueEntry : queueSubscribers.entrySet()) {
             String queueKey = queueEntry.getKey();
             String tenantKey = extractTenantFromQueueKey(queueKey);
@@ -371,15 +381,23 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                     continue;
                 }
                 for (SseEmitter emitter : emitters) {
-                    if (sendHeartbeat(emitter, ticketId)) {
-                        sent++;
-                    } else {
-                        removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
-                    }
+                    heartbeatTasks.add(() -> {
+                        if (sendHeartbeat(emitter, ticketId)) {
+                            sent.incrementAndGet();
+                        } else {
+                            removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
+                        }
+                    });
                 }
             }
         }
-        return sent;
+
+        if (heartbeatExecutor != null && !heartbeatTasks.isEmpty()) {
+            heartbeatExecutor.sendAll(heartbeatTasks);
+        } else {
+            heartbeatTasks.forEach(Runnable::run);
+        }
+        return sent.get();
     }
 
     private boolean sendHeartbeat(SseEmitter emitter, String ticketId) {

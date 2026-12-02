@@ -11,6 +11,7 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResetReason;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
@@ -32,10 +33,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -67,6 +70,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
     private Duration replayRetention = DEFAULT_LOBBY_RETENTION;
     private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
     private SseEventReplayBuffer<LobbyEventResponse> replayBuffer;
+    private SseHeartbeatExecutor heartbeatExecutor;
 
     @Autowired
     public TenantLobbySseBroadcasterImpl(
@@ -120,6 +124,11 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             this.clock = clock;
             rebuildReplayBuffer();
         }
+    }
+
+    @Autowired(required = false)
+    public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
+        this.heartbeatExecutor = heartbeatExecutor;
     }
 
     private void rebuildReplayBuffer() {
@@ -423,8 +432,10 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
         replayBuffer.sweepExpiredChannels();
         sweepExpiredObservationWindows();
 
-        int sent = 0;
         LocalDate today = LocalDate.now(clock);
+        List<Runnable> heartbeatTasks = new ArrayList<>();
+        AtomicInteger sent = new AtomicInteger(0);
+
         for (Map.Entry<String, Set<SseEmitter>> entry : lobbySubscribers.entrySet()) {
             String key = entry.getKey();
             Set<SseEmitter> emitters = entry.getValue();
@@ -433,14 +444,22 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             }
             rolloverWorkDateIfNeeded(key, emitters, today, lobbyChannelKey(key, today));
             for (SseEmitter emitter : emitters) {
-                if (sendHeartbeat(emitter, key)) {
-                    sent++;
-                } else {
-                    removeLobbyEmitter(key, emitter);
-                }
+                heartbeatTasks.add(() -> {
+                    if (sendHeartbeat(emitter, key)) {
+                        sent.incrementAndGet();
+                    } else {
+                        removeLobbyEmitter(key, emitter);
+                    }
+                });
             }
         }
-        return sent;
+
+        if (heartbeatExecutor != null && !heartbeatTasks.isEmpty()) {
+            heartbeatExecutor.sendAll(heartbeatTasks);
+        } else {
+            heartbeatTasks.forEach(Runnable::run);
+        }
+        return sent.get();
     }
 
     private boolean sendHeartbeat(SseEmitter emitter, String tenantKey) {

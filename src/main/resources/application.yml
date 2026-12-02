@@ -127,6 +127,8 @@ nextturn:
     heartbeat:
       enabled: ${SSE_HEARTBEAT_ENABLED:true}
       interval-ms: ${SSE_HEARTBEAT_INTERVAL_MS:20000}
+      parallelism: ${SSE_HEARTBEAT_PARALLELISM:8}
+      await-timeout-ms: ${SSE_HEARTBEAT_AWAIT_TIMEOUT_MS:5000}
     stream-token:
       ttl-seconds: ${SSE_STREAM_TOKEN_TTL_SECONDS:30}
     limits:

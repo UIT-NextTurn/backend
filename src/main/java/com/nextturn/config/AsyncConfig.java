@@ -3,8 +3,10 @@ package com.nextturn.config;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
@@ -19,6 +21,10 @@ import java.util.concurrent.Executor;
  * Integrates with Java 25 Virtual Threads configured via {@code spring.threads.virtual.enabled: true},
  * and provides a bounded executor for post-commit queue/SSE side-effect fan-out so staff HTTP
  * latency is strictly isolated from slow subscriber sockets.
+ * <p>
+ * The fan-out executor is wrapped in {@link SseCoalescingExecutor}: when the bounded pool saturates,
+ * overflow tasks coalesce to the newest pending state instead of being silently dropped, while
+ * hard rejections (once even the coalescing slot is exhausted) are counted and logged.
  */
 @Configuration
 @EnableAsync
@@ -33,11 +39,19 @@ public class AsyncConfig {
 
     /**
      * Bounded executor for post-commit queue side effects (notifications, analytics rollups,
-     * and SSE broadcasts). Drops overflowing tasks with a degraded warning instead of running
-     * them on the caller thread so HTTP request latency never depends on subscriber sockets.
+     * and SSE broadcasts). On saturation, tasks coalesce to the newest pending state rather than
+     * running on the caller thread, so HTTP request latency never depends on subscriber sockets.
      */
     @Bean(name = QUEUE_EVENT_EXECUTOR)
     public Executor queueEventExecutor() {
+        return createQueueEventExecutor();
+    }
+
+    /**
+     * Shared factory used by both the Spring bean and unit tests, so coalescing/rejection behavior
+     * is exercised exactly as wired in production.
+     */
+    public static SseCoalescingExecutor createQueueEventExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(QUEUE_FANOUT_CORE_POOL_SIZE);
         executor.setMaxPoolSize(QUEUE_FANOUT_MAX_POOL_SIZE);
@@ -45,14 +59,20 @@ public class AsyncConfig {
         executor.setThreadNamePrefix("queue-fanout-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(10);
-        executor.setRejectedExecutionHandler((task, pool) ->
-                LogContract.warn(log, LogDomain.QUEUE, "async_fanout_rejected")
-                        .outcome(LogOutcome.DEGRADED)
-                        .field("activeThreads", pool.getActiveCount())
-                        .field("queueSize", pool.getQueue().size())
-                        .emit()
-        );
+        executor.setRejectedExecutionHandler((task, pool) -> {
+            LogContract.warn(log, LogDomain.QUEUE, "async_fanout_rejected")
+                    .outcome(LogOutcome.DEGRADED)
+                    .field("activeThreads", pool.getActiveCount())
+                    .field("queueSize", pool.getQueue().size())
+                    .emit();
+            // Must throw so SseCoalescingExecutor can park the task instead of silently dropping it.
+            throw new java.util.concurrent.RejectedExecutionException("queueEventExecutor saturated");
+        });
         executor.initialize();
-        return executor;
+        return SseCoalescingExecutor.wrap(executor, AsyncConfig::newGlobalKey);
+    }
+
+    private static Object newGlobalKey(Runnable task) {
+        return SseCoalescingExecutor.GLOBAL_KEY;
     }
 }

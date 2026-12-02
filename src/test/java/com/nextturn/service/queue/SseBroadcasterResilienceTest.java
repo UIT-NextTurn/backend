@@ -467,7 +467,9 @@ class SseBroadcasterResilienceTest {
             releaseStalledSocket.countDown();
             assertThat(broadcastFinished.await(2, TimeUnit.SECONDS)).isTrue();
         } finally {
-            if (executor instanceof ThreadPoolTaskExecutor tpe) {
+            if (executor instanceof com.nextturn.infrastructure.sse.SseCoalescingExecutor coalescing) {
+                coalescing.shutdown();
+            } else if (executor instanceof ThreadPoolTaskExecutor tpe) {
                 tpe.shutdown();
             }
         }
