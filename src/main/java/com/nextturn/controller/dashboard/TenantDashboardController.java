@@ -107,7 +107,8 @@ public class TenantDashboardController extends BaseController {
     )
     public SseEmitter streamOverview(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
-            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId
+            @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId
     ) {
         String tenantCode = ensureTenantContext(headerTenantCode);
         if (sseBroadcaster == null) {
@@ -115,8 +116,10 @@ public class TenantDashboardController extends BaseController {
             emitter.complete();
             return emitter;
         }
-        return (lastEventId != null && !lastEventId.isBlank())
-                ? sseBroadcaster.subscribeTenantOverview(tenantCode, lastEventId)
+        String effectiveCursor = com.nextturn.infrastructure.sse.SseSubscriptionHelper
+                .resolveCursor(headerLastEventId, queryLastEventId);
+        return effectiveCursor != null
+                ? sseBroadcaster.subscribeTenantOverview(tenantCode, effectiveCursor)
                 : sseBroadcaster.subscribeTenantOverview(tenantCode);
     }
 

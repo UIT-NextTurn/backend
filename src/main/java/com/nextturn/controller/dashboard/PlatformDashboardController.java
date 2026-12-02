@@ -90,15 +90,18 @@ public class PlatformDashboardController {
             description = "Supports either Authorization: Bearer <jwt> header or a short-lived single-use ?streamToken=... minted via POST /api/v1/central/dashboard/overview/stream-token."
     )
     public SseEmitter streamPlatformOverview(
-            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId
+            @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId
     ) {
         if (sseBroadcaster == null) {
             SseEmitter emitter = new SseEmitter(0L);
             emitter.complete();
             return emitter;
         }
-        return (lastEventId != null && !lastEventId.isBlank())
-                ? sseBroadcaster.subscribePlatformOverview(lastEventId)
+        String effectiveCursor = com.nextturn.infrastructure.sse.SseSubscriptionHelper
+                .resolveCursor(headerLastEventId, queryLastEventId);
+        return effectiveCursor != null
+                ? sseBroadcaster.subscribePlatformOverview(effectiveCursor)
                 : sseBroadcaster.subscribePlatformOverview();
     }
 

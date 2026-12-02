@@ -95,15 +95,19 @@ public class PublicTicketController extends BaseController {
             summary = "Đăng ký kênh SSE đồng bộ tiến độ hàng đợi thời gian thực (REQ-TICKET-03)",
             description = "Opens a Server-Sent Events (SSE) stream pushing real-time queue progress updates."
     )
-    public SseEmitter streamTicketProgress(
+    public ResponseEntity<SseEmitter> streamTicketProgress(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
-            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId,
+            @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId,
             @RequestParam(required = false) String tenantCode,
             @PathVariable String ticketIdOrCode
     ) {
         ensureTenantContext(headerTenantCode, tenantCode);
-        return (lastEventId != null && !lastEventId.isBlank())
-                ? ticketService.subscribeToTicketStream(ticketIdOrCode, lastEventId)
+        String effectiveCursor = com.nextturn.infrastructure.sse.SseSubscriptionHelper
+                .resolveCursor(headerLastEventId, queryLastEventId);
+        SseEmitter emitter = effectiveCursor != null
+                ? ticketService.subscribeToTicketStream(ticketIdOrCode, effectiveCursor)
                 : ticketService.subscribeToTicketStream(ticketIdOrCode);
+        return emitter == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(emitter);
     }
 }

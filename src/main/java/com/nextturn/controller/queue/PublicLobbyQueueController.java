@@ -52,12 +52,15 @@ public class PublicLobbyQueueController extends BaseController {
     )
     public SseEmitter streamLobbyDisplay(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
-            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId,
+            @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId,
             @RequestParam(required = false) String tenantCode
     ) {
         ensureTenantContext(headerTenantCode, tenantCode);
-        return (lastEventId != null && !lastEventId.isBlank())
-                ? queueCallingService.subscribeToLobbyDisplay(lastEventId)
+        String effectiveCursor = com.nextturn.infrastructure.sse.SseSubscriptionHelper
+                .resolveCursor(headerLastEventId, queryLastEventId);
+        return effectiveCursor != null
+                ? queueCallingService.subscribeToLobbyDisplay(effectiveCursor)
                 : queueCallingService.subscribeToLobbyDisplay();
     }
 }
