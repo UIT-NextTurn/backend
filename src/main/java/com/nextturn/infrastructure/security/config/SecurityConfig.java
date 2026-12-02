@@ -1,28 +1,45 @@
 package com.nextturn.infrastructure.security.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.nextturn.dto.BaseResponse;
+import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
 import com.nextturn.infrastructure.security.filter.DashboardStreamTokenFilter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationConverter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakProperties;
 import com.nextturn.infrastructure.security.principal.CurrentUserArgumentResolver;
+import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
+import org.springframework.security.oauth2.server.resource.web.access.BearerTokenAccessDeniedHandler;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -42,6 +59,7 @@ public class SecurityConfig implements WebMvcConfigurer {
     private final CurrentUserArgumentResolver currentUserArgumentResolver;
     private final TenantContextFilter tenantContextFilter;
     private DashboardStreamTokenFilter dashboardStreamTokenFilter;
+    private ObjectMapper objectMapper;
 
     public SecurityConfig(KeycloakJwtAuthenticationConverter keycloakJwtAuthenticationConverter,
                           CurrentUserArgumentResolver currentUserArgumentResolver,
@@ -49,11 +67,19 @@ public class SecurityConfig implements WebMvcConfigurer {
         this.keycloakJwtAuthenticationConverter = keycloakJwtAuthenticationConverter;
         this.currentUserArgumentResolver = currentUserArgumentResolver;
         this.tenantContextFilter = tenantContextFilter;
+        this.objectMapper = defaultObjectMapper();
     }
 
     @Autowired(required = false)
     public void setDashboardStreamTokenFilter(DashboardStreamTokenFilter dashboardStreamTokenFilter) {
         this.dashboardStreamTokenFilter = dashboardStreamTokenFilter;
+    }
+
+    @Autowired(required = false)
+    public void setObjectMapper(ObjectMapper objectMapper) {
+        if (objectMapper != null) {
+            this.objectMapper = objectMapper;
+        }
     }
 
     /**
@@ -79,11 +105,20 @@ public class SecurityConfig implements WebMvcConfigurer {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        AuthenticationEntryPoint jsonEntryPoint = jsonAuthenticationEntryPoint();
+        AccessDeniedHandler jsonAccessDeniedHandler = jsonAccessDeniedHandler();
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(jsonEntryPoint)
+                        .accessDeniedHandler(jsonAccessDeniedHandler)
+                )
                 .authorizeHttpRequests(authorize -> authorize
+                        // Allow internal Tomcat ASYNC (SSE) and ERROR dispatches without spurious 401 challenges
+                        .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
                         // 1. Authenticated Auth endpoints for Tenant Admin
                         .requestMatchers("/api/v1/staff", "/api/v1/staff/**").hasRole("TENANT_ADMIN")
                         .requestMatchers("/api/v1/auth/staff", "/api/v1/auth/staff/**").hasRole("TENANT_ADMIN")
@@ -139,6 +174,8 @@ public class SecurityConfig implements WebMvcConfigurer {
                         }
                         return defaultResolver.resolve(request);
                     });
+                    oauth2.authenticationEntryPoint(jsonEntryPoint);
+                    oauth2.accessDeniedHandler(jsonAccessDeniedHandler);
                     oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(keycloakJwtAuthenticationConverter));
                 })
                 .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class);
@@ -148,6 +185,54 @@ public class SecurityConfig implements WebMvcConfigurer {
         }
 
         return http.build();
+    }
+
+    private AuthenticationEntryPoint jsonAuthenticationEntryPoint() {
+        BearerTokenAuthenticationEntryPoint delegate = new BearerTokenAuthenticationEntryPoint();
+        return (request, response, authException) -> {
+            delegate.commence(request, response, authException);
+            writeJsonSecurityError(
+                    response,
+                    HttpStatus.UNAUTHORIZED,
+                    "Unauthorized: Authentication required",
+                    SystemErrorCode.UNAUTHORIZED.code()
+            );
+        };
+    }
+
+    private AccessDeniedHandler jsonAccessDeniedHandler() {
+        BearerTokenAccessDeniedHandler delegate = new BearerTokenAccessDeniedHandler();
+        return (request, response, accessDeniedException) -> {
+            delegate.handle(request, response, accessDeniedException);
+            writeJsonSecurityError(
+                    response,
+                    HttpStatus.FORBIDDEN,
+                    "Access denied: Insufficient permissions to access this resource",
+                    SystemErrorCode.FORBIDDEN.code()
+            );
+        };
+    }
+
+    private void writeJsonSecurityError(
+            HttpServletResponse response,
+            HttpStatus status,
+            String message,
+            String errorCode
+    ) throws IOException {
+        if (response.isCommitted()) {
+            return;
+        }
+        response.setStatus(status.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        BaseResponse<Object> body = BaseResponse.error(status.value(), message, errorCode);
+        (objectMapper != null ? objectMapper : defaultObjectMapper()).writeValue(response.getWriter(), body);
+    }
+
+    private static ObjectMapper defaultObjectMapper() {
+        return new ObjectMapper()
+                .registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     private boolean isPublicUri(String uri) {
@@ -171,5 +256,11 @@ public class SecurityConfig implements WebMvcConfigurer {
     @Override
     public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
         resolvers.add(currentUserArgumentResolver);
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new SseResponseHeadersInterceptor())
+                .addPathPatterns(SseResponseHeadersInterceptor.SSE_STREAM_PATH_PATTERNS);
     }
 }

@@ -1,5 +1,10 @@
 package com.nextturn.config;
 
+import com.nextturn.infrastructure.logging.LogContract;
+import com.nextturn.infrastructure.logging.LogDomain;
+import com.nextturn.infrastructure.logging.LogOutcome;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +17,8 @@ import java.util.List;
 
 @Configuration
 public class CorsConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(CorsConfig.class);
 
     @Value("${cors.allowed-origin-patterns:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}")
     private List<String> allowedOriginPatterns;
@@ -31,10 +38,18 @@ public class CorsConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowCredentials(Boolean.TRUE.equals(allowCredentials));
+        boolean credentialsEnabled = Boolean.TRUE.equals(allowCredentials);
+        config.setAllowCredentials(credentialsEnabled);
 
         List<String> trimmedOrigins = allowedOriginPatterns == null ? List.of() :
                 allowedOriginPatterns.stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        if (credentialsEnabled && trimmedOrigins.contains("*")) {
+            LogContract.warn(log, LogDomain.SECURITY, "cors_wildcard_with_credentials_rejected")
+                    .outcome(LogOutcome.REJECTED)
+                    .reason("Wildcard '*' origin is prohibited when credentials are enabled")
+                    .emit();
+            trimmedOrigins = trimmedOrigins.stream().filter(origin -> !"*".equals(origin)).toList();
+        }
         List<String> trimmedHeaders = allowedHeaders == null ? List.of() :
                 allowedHeaders.stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
         List<String> trimmedMethods = allowedMethods == null ? List.of() :

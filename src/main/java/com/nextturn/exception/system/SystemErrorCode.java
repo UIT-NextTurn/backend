@@ -23,7 +23,8 @@ public enum SystemErrorCode implements BaseErrorCode {
     INVALID_MULTIPART("SYS_007", "Invalid multipart request. Please check your file upload.", HttpStatus.BAD_REQUEST),
     UNAUTHORIZED("SYS_008", "Unauthorized access", HttpStatus.UNAUTHORIZED),
     FORBIDDEN("SYS_009", "Forbidden access by user role", HttpStatus.FORBIDDEN),
-    RATE_LIMIT_EXCEEDED("SYS_010", "Too many requests. Please slow down.", HttpStatus.TOO_MANY_REQUESTS);
+    RATE_LIMIT_EXCEEDED("SYS_010", "Too many requests. Please slow down.", HttpStatus.TOO_MANY_REQUESTS),
+    UNSUPPORTED_MEDIA_TYPE("SYS_011", "Unsupported media type", HttpStatus.UNSUPPORTED_MEDIA_TYPE);
 
     private final String code;
     private final String message;

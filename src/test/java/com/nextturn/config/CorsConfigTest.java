@@ -61,8 +61,27 @@ class CorsConfigTest {
         var valueAnnotation = field.getAnnotation(org.springframework.beans.factory.annotation.Value.class);
         assertThat(valueAnnotation).isNotNull();
         assertThat(valueAnnotation.value())
+                .contains("Authorization")
+                .contains("Content-Type")
+                .contains("Last-Event-ID")
                 .contains("X-Tenant-Code")
                 .contains("X-Tenant-Id")
                 .contains("X-Widget-Key");
+    }
+
+    @Test
+    void shouldStripWildcardOriginWhenCredentialsEnabled() {
+        CorsConfig corsConfig = new CorsConfig();
+        ReflectionTestUtils.setField(corsConfig, "allowedOriginPatterns", List.of("*", "https://app.nextturn.vn"));
+        ReflectionTestUtils.setField(corsConfig, "allowedHeaders", List.of("Last-Event-ID", "X-Tenant-Code"));
+        ReflectionTestUtils.setField(corsConfig, "allowedMethods", List.of("GET", "OPTIONS"));
+        ReflectionTestUtils.setField(corsConfig, "maxAge", 3600L);
+        ReflectionTestUtils.setField(corsConfig, "allowCredentials", true);
+
+        CorsConfigurationSource source = corsConfig.corsConfigurationSource();
+        CorsConfiguration config = source.getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/public/queue/display/stream"));
+
+        assertThat(config).isNotNull();
+        assertThat(config.getAllowedOriginPatterns()).containsExactly("https://app.nextturn.vn");
     }
 }
