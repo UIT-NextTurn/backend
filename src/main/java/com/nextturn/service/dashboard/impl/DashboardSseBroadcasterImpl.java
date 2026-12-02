@@ -9,6 +9,9 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
+import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
+import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
 import com.nextturn.infrastructure.sse.TenantSseConnectionLimiter;
 import com.nextturn.service.dashboard.DashboardSseBroadcaster;
 import com.nextturn.service.dashboard.PlatformDashboardService;
@@ -20,11 +23,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Thread-safe SSE registry pushing real-time KPI snapshots to Tenant Operations Dashboards
@@ -38,26 +45,45 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
      * Long-lived emitter (no artificial 30-minute cutoff); dead peers are evicted by periodic heartbeats.
      */
     private static final long SSE_TIMEOUT_MS = 0L;
-    private static final long SSE_RECONNECT_TIME_MS = 3000L;
+    private static final Duration DEFAULT_DASHBOARD_RETENTION = Duration.ofMinutes(5);
     private static final String PLATFORM_CHANNEL_KEY = "platform";
 
     private final ConcurrentHashMap<String, Set<SseEmitter>> tenantEmitters = new ConcurrentHashMap<>();
     private final Set<SseEmitter> platformEmitters = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Instant> observedTenantsUntil = new ConcurrentHashMap<>();
+    private final AtomicReference<Instant> observedPlatformUntil = new AtomicReference<>();
     private final ConcurrentHashMap<SseEmitter, AtomicLong> lastDeliveredSeq = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SseEmitter, Runnable> slotCleanups = new ConcurrentHashMap<>();
 
     private final TenantDashboardService tenantDashboardService;
     private final PlatformDashboardService platformDashboardService;
     private TenantSseConnectionLimiter connectionLimiter;
-    private SseEventReplayBuffer<DashboardSseEventResponse> tenantReplayBuffer = new SseEventReplayBuffer<>();
-    private SseEventReplayBuffer<DashboardSseEventResponse> platformReplayBuffer = new SseEventReplayBuffer<>();
+    private Clock clock = Clock.systemDefaultZone();
+    private int replayBufferSize = SseEventReplayBuffer.DEFAULT_MAX_EVENTS_PER_CHANNEL;
+    private Duration replayRetention = DEFAULT_DASHBOARD_RETENTION;
+    private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
+    private SseEventReplayBuffer<DashboardSseEventResponse> tenantReplayBuffer;
+    private SseEventReplayBuffer<DashboardSseEventResponse> platformReplayBuffer;
 
     @Autowired
     public DashboardSseBroadcasterImpl(
             @Autowired(required = false) TenantDashboardService tenantDashboardService,
             @Autowired(required = false) PlatformDashboardService platformDashboardService
     ) {
+        this(tenantDashboardService, platformDashboardService, Clock.systemDefaultZone(), new SseReplayMemoryTracker());
+    }
+
+    public DashboardSseBroadcasterImpl(
+            TenantDashboardService tenantDashboardService,
+            PlatformDashboardService platformDashboardService,
+            Clock clock,
+            SseReplayMemoryTracker replayMemoryTracker
+    ) {
         this.tenantDashboardService = tenantDashboardService;
         this.platformDashboardService = platformDashboardService;
+        this.clock = clock != null ? clock : Clock.systemDefaultZone();
+        this.replayMemoryTracker = replayMemoryTracker != null ? replayMemoryTracker : new SseReplayMemoryTracker();
+        rebuildReplayBuffers();
     }
 
     @Autowired(required = false)
@@ -67,8 +93,35 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
 
     @Autowired(required = false)
     public void setReplayBufferSize(@Value("${nextturn.sse.replay.buffer-size:100}") int replayBufferSize) {
-        this.tenantReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize);
-        this.platformReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize);
+        this.replayBufferSize = replayBufferSize;
+        rebuildReplayBuffers();
+    }
+
+    @Autowired(required = false)
+    public void setReplayRetentionMinutes(@Value("${nextturn.sse.replay.dashboard-ttl-minutes:5}") long ttlMinutes) {
+        this.replayRetention = Duration.ofMinutes(Math.max(1L, ttlMinutes));
+        rebuildReplayBuffers();
+    }
+
+    @Autowired(required = false)
+    public void setReplayMemoryTracker(SseReplayMemoryTracker replayMemoryTracker) {
+        if (replayMemoryTracker != null) {
+            this.replayMemoryTracker = replayMemoryTracker;
+            rebuildReplayBuffers();
+        }
+    }
+
+    @Autowired(required = false)
+    public void setClock(Clock clock) {
+        if (clock != null) {
+            this.clock = clock;
+            rebuildReplayBuffers();
+        }
+    }
+
+    private void rebuildReplayBuffers() {
+        this.tenantReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
+        this.platformReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
     }
 
     @Override
@@ -83,59 +136,46 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             connectionLimiter.acquireTenantSlot(key);
         }
 
-        long seqBeforeSnapshot = tenantReplayBuffer.currentSequence(key);
-        TenantDashboardOverviewResponse snapshot = null;
-        if (tenantDashboardService != null) {
-            try {
-                snapshot = tenantDashboardService.getOverview();
-            } catch (RuntimeException ex) {
-                if (connectionLimiter != null) {
-                    connectionLimiter.releaseTenantSlot(key);
-                }
-                throw ex;
-            }
+        SseEmitter emitter = createEmitter();
+        if (connectionLimiter != null) {
+            slotCleanups.put(emitter, () -> connectionLimiter.releaseTenantSlot(key));
         }
 
-        SseEmitter emitter = createEmitter();
+        markTenantObserved(key);
         Runnable cleanup = () -> removeTenantEmitter(key, emitter);
         registerCleanup(emitter, cleanup);
 
-        synchronized (emitter) {
-            tenantEmitters.compute(key, (k, existing) -> {
-                Set<SseEmitter> set = existing != null ? existing : ConcurrentHashMap.newKeySet();
-                set.add(emitter);
-                return set;
-            });
-            AtomicLong deliveredTracker = new AtomicLong(0L);
-            lastDeliveredSeq.put(emitter, deliveredTracker);
-
-            if (tenantDashboardService != null) {
-                DashboardSseEventResponse initialEvent = DashboardSseEventResponse.builder()
-                        .eventType("INITIAL_SNAPSHOT")
-                        .scope("TENANT")
-                        .tenantCode(key)
-                        .occurredAt(LocalDateTime.now())
-                        .tenantOverview(snapshot)
-                        .build();
-                if (!sendEvent(emitter, initialEvent, tenantReplayBuffer.currentEventId(key), true, key)) {
-                    cleanup.run();
-                    return emitter;
-                }
-
-                long clientSeq = tenantReplayBuffer.parseSequenceIfSameEpoch(lastEventId);
-                long replayBaseline = clientSeq >= 0L
-                        ? Math.min(clientSeq, seqBeforeSnapshot)
-                        : seqBeforeSnapshot;
-                long maxSentSeq = seqBeforeSnapshot;
-                for (BufferedEvent<DashboardSseEventResponse> missed : tenantReplayBuffer.eventsAfter(key, replayBaseline)) {
-                    if (!sendEvent(emitter, missed.payload(), missed.eventId(), false, key)) {
-                        cleanup.run();
-                        return emitter;
-                    }
-                    maxSentSeq = Math.max(maxSentSeq, missed.sequence());
-                }
-                deliveredTracker.set(maxSentSeq);
+        if (tenantDashboardService == null) {
+            synchronized (emitter) {
+                lastDeliveredSeq.put(emitter, new AtomicLong(0L));
+                registerTenantEmitter(key, emitter);
             }
+            return emitter;
+        }
+
+        try {
+            SseSubscriptionHelper.subscribeWithReplay(
+                    emitter,
+                    key,
+                    lastEventId,
+                    null,
+                    tenantReplayBuffer,
+                    lastDeliveredSeq,
+                    "INITIAL_SNAPSHOT",
+                    reason -> DashboardSseEventResponse.builder()
+                            .eventType("INITIAL_SNAPSHOT")
+                            .reason(reason != null ? reason.name() : null)
+                            .scope("TENANT")
+                            .tenantCode(key)
+                            .occurredAt(LocalDateTime.now(clock))
+                            .tenantOverview(tenantDashboardService.getOverview())
+                            .build(),
+                    registered -> registerTenantEmitter(key, registered),
+                    cleanup
+            );
+        } catch (RuntimeException ex) {
+            cleanup.run();
+            throw ex;
         }
         return emitter;
     }
@@ -151,54 +191,45 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             connectionLimiter.acquirePlatformSlot();
         }
 
-        long seqBeforeSnapshot = platformReplayBuffer.currentSequence(PLATFORM_CHANNEL_KEY);
-        PlatformDashboardOverviewResponse snapshot = null;
-        if (platformDashboardService != null) {
-            try {
-                snapshot = platformDashboardService.getPlatformOverview(7);
-            } catch (RuntimeException ex) {
-                if (connectionLimiter != null) {
-                    connectionLimiter.releasePlatformSlot();
-                }
-                throw ex;
-            }
+        SseEmitter emitter = createEmitter();
+        if (connectionLimiter != null) {
+            slotCleanups.put(emitter, connectionLimiter::releasePlatformSlot);
         }
 
-        SseEmitter emitter = createEmitter();
+        markPlatformObserved();
         Runnable cleanup = () -> removePlatformEmitter(emitter);
         registerCleanup(emitter, cleanup);
 
-        synchronized (emitter) {
-            platformEmitters.add(emitter);
-            AtomicLong deliveredTracker = new AtomicLong(0L);
-            lastDeliveredSeq.put(emitter, deliveredTracker);
-
-            if (platformDashboardService != null) {
-                DashboardSseEventResponse initialEvent = DashboardSseEventResponse.builder()
-                        .eventType("INITIAL_SNAPSHOT")
-                        .scope("PLATFORM")
-                        .occurredAt(LocalDateTime.now())
-                        .platformOverview(snapshot)
-                        .build();
-                if (!sendEvent(emitter, initialEvent, platformReplayBuffer.currentEventId(PLATFORM_CHANNEL_KEY), true, null)) {
-                    cleanup.run();
-                    return emitter;
-                }
-
-                long clientSeq = platformReplayBuffer.parseSequenceIfSameEpoch(lastEventId);
-                long replayBaseline = clientSeq >= 0L
-                        ? Math.min(clientSeq, seqBeforeSnapshot)
-                        : seqBeforeSnapshot;
-                long maxSentSeq = seqBeforeSnapshot;
-                for (BufferedEvent<DashboardSseEventResponse> missed : platformReplayBuffer.eventsAfter(PLATFORM_CHANNEL_KEY, replayBaseline)) {
-                    if (!sendEvent(emitter, missed.payload(), missed.eventId(), false, null)) {
-                        cleanup.run();
-                        return emitter;
-                    }
-                    maxSentSeq = Math.max(maxSentSeq, missed.sequence());
-                }
-                deliveredTracker.set(maxSentSeq);
+        if (platformDashboardService == null) {
+            synchronized (emitter) {
+                lastDeliveredSeq.put(emitter, new AtomicLong(0L));
+                platformEmitters.add(emitter);
             }
+            return emitter;
+        }
+
+        try {
+            SseSubscriptionHelper.subscribeWithReplay(
+                    emitter,
+                    PLATFORM_CHANNEL_KEY,
+                    lastEventId,
+                    null,
+                    platformReplayBuffer,
+                    lastDeliveredSeq,
+                    "INITIAL_SNAPSHOT",
+                    reason -> DashboardSseEventResponse.builder()
+                            .eventType("INITIAL_SNAPSHOT")
+                            .reason(reason != null ? reason.name() : null)
+                            .scope("PLATFORM")
+                            .occurredAt(LocalDateTime.now(clock))
+                            .platformOverview(platformDashboardService.getPlatformOverview(7))
+                            .build(),
+                    platformEmitters::add,
+                    cleanup
+            );
+        } catch (RuntimeException ex) {
+            cleanup.run();
+            throw ex;
         }
         return emitter;
     }
@@ -210,7 +241,8 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         }
         String key = tenantCode.trim().toLowerCase();
         Set<SseEmitter> listeners = tenantEmitters.get(key);
-        if (listeners == null || listeners.isEmpty()) {
+        boolean hasSubscribers = listeners != null && !listeners.isEmpty();
+        if (!hasSubscribers && !isTenantObserved(key)) {
             return;
         }
         String prevTenant = TenantContextHolder.getTenantCode();
@@ -221,12 +253,16 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                     .eventType(eventType)
                     .scope("TENANT")
                     .tenantCode(key)
-                    .occurredAt(LocalDateTime.now())
+                    .occurredAt(LocalDateTime.now(clock))
                     .tenantOverview(snapshot)
                     .build();
-            BufferedEvent<DashboardSseEventResponse> recorded = tenantReplayBuffer.record(key, payload);
-            for (SseEmitter emitter : listeners) {
-                if (!sendLiveEventIfNewer(emitter, recorded, key)) {
+            BufferedEvent<DashboardSseEventResponse> recorded = tenantReplayBuffer.record(key, eventType, payload);
+            Set<SseEmitter> currentListeners = tenantEmitters.get(key);
+            if (currentListeners == null || currentListeners.isEmpty()) {
+                return;
+            }
+            for (SseEmitter emitter : currentListeners) {
+                if (!SseSubscriptionHelper.deliverLiveIfNewer(emitter, lastDeliveredSeq, eventType, recorded)) {
                     removeTenantEmitter(key, emitter);
                 }
             }
@@ -247,7 +283,11 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
 
     @Override
     public void broadcastPlatformOverviewUpdate(String eventType) {
-        if (platformDashboardService == null || platformEmitters.isEmpty()) {
+        if (platformDashboardService == null) {
+            return;
+        }
+        boolean hasSubscribers = !platformEmitters.isEmpty();
+        if (!hasSubscribers && !isPlatformObserved()) {
             return;
         }
         String prevTenant = TenantContextHolder.getTenantCode();
@@ -257,12 +297,16 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             DashboardSseEventResponse payload = DashboardSseEventResponse.builder()
                     .eventType(eventType)
                     .scope("PLATFORM")
-                    .occurredAt(LocalDateTime.now())
+                    .occurredAt(LocalDateTime.now(clock))
                     .platformOverview(snapshot)
                     .build();
-            BufferedEvent<DashboardSseEventResponse> recorded = platformReplayBuffer.record(PLATFORM_CHANNEL_KEY, payload);
+            BufferedEvent<DashboardSseEventResponse> recorded =
+                    platformReplayBuffer.record(PLATFORM_CHANNEL_KEY, eventType, payload);
+            if (platformEmitters.isEmpty()) {
+                return;
+            }
             for (SseEmitter emitter : platformEmitters) {
-                if (!sendLiveEventIfNewer(emitter, recorded, null)) {
+                if (!SseSubscriptionHelper.deliverLiveIfNewer(emitter, lastDeliveredSeq, eventType, recorded)) {
                     removePlatformEmitter(emitter);
                 }
             }
@@ -280,26 +324,12 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         }
     }
 
-    private boolean sendLiveEventIfNewer(
-            SseEmitter emitter,
-            BufferedEvent<DashboardSseEventResponse> event,
-            String tenantKey
-    ) {
-        synchronized (emitter) {
-            AtomicLong tracker = lastDeliveredSeq.get(emitter);
-            if (tracker != null && tracker.get() >= event.sequence()) {
-                return true;
-            }
-            boolean ok = sendEvent(emitter, event.payload(), event.eventId(), false, tenantKey);
-            if (ok && tracker != null) {
-                tracker.set(event.sequence());
-            }
-            return ok;
-        }
-    }
-
     @Override
     public int sendHeartbeats() {
+        tenantReplayBuffer.sweepExpiredChannels();
+        platformReplayBuffer.sweepExpiredChannels();
+        sweepExpiredObservations();
+
         int sent = 0;
         for (Map.Entry<String, Set<SseEmitter>> entry : tenantEmitters.entrySet()) {
             String key = entry.getKey();
@@ -342,36 +372,6 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         }
     }
 
-    private boolean sendEvent(
-            SseEmitter emitter,
-            DashboardSseEventResponse event,
-            String eventId,
-            boolean includeReconnectHint,
-            String tenantKey
-    ) {
-        try {
-            SseEmitter.SseEventBuilder eventBuilder = SseEmitter.event()
-                    .id(eventId)
-                    .name(event.getEventType())
-                    .data(event);
-            if (includeReconnectHint) {
-                eventBuilder.reconnectTime(SSE_RECONNECT_TIME_MS);
-            }
-            synchronized (emitter) {
-                emitter.send(eventBuilder);
-            }
-            return true;
-        } catch (Exception ex) {
-            LogContract.warn(log, LogDomain.DASHBOARD, "dashboard_sse_push")
-                    .outcome(LogOutcome.DEGRADED)
-                    .tenant(tenantKey)
-                    .cause(ex)
-                    .emit();
-            safeCompleteEmitter(emitter);
-            return false;
-        }
-    }
-
     private void safeCompleteEmitter(SseEmitter emitter) {
         try {
             emitter.complete();
@@ -380,28 +380,92 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         }
     }
 
+    private void registerTenantEmitter(String key, SseEmitter emitter) {
+        tenantEmitters.compute(key, (k, existing) -> {
+            Set<SseEmitter> set = existing != null ? existing : ConcurrentHashMap.newKeySet();
+            set.add(emitter);
+            return set;
+        });
+    }
+
     private void removeTenantEmitter(String key, SseEmitter emitter) {
-        boolean[] removed = {false};
         tenantEmitters.computeIfPresent(key, (k, existing) -> {
-            removed[0] = existing.remove(emitter);
+            existing.remove(emitter);
             return existing.isEmpty() ? null : existing;
         });
         lastDeliveredSeq.remove(emitter);
-        if (removed[0] && connectionLimiter != null) {
-            connectionLimiter.releaseTenantSlot(key);
+
+        Set<SseEmitter> remaining = tenantEmitters.get(key);
+        if (remaining == null || remaining.isEmpty()) {
+            observedTenantsUntil.put(key, Instant.now(clock).plus(replayRetention));
         }
+        releaseSlotOnly(emitter);
     }
 
     private void removePlatformEmitter(SseEmitter emitter) {
-        boolean removed = platformEmitters.remove(emitter);
+        platformEmitters.remove(emitter);
         lastDeliveredSeq.remove(emitter);
-        if (removed && connectionLimiter != null) {
-            connectionLimiter.releasePlatformSlot();
+        if (platformEmitters.isEmpty() && observedPlatformUntil.get() != null) {
+            observedPlatformUntil.set(Instant.now(clock).plus(replayRetention));
+        }
+        releaseSlotOnly(emitter);
+    }
+
+    private void releaseSlotOnly(SseEmitter emitter) {
+        Runnable slotRelease = slotCleanups.remove(emitter);
+        if (slotRelease != null) {
+            slotRelease.run();
+        }
+    }
+
+    private void markTenantObserved(String key) {
+        observedTenantsUntil.put(key, Instant.now(clock).plus(replayRetention));
+    }
+
+    private boolean isTenantObserved(String key) {
+        Instant expiresAt = observedTenantsUntil.get(key);
+        if (expiresAt == null) {
+            return false;
+        }
+        if (Instant.now(clock).isAfter(expiresAt)) {
+            observedTenantsUntil.remove(key, expiresAt);
+            return false;
+        }
+        return true;
+    }
+
+    private void markPlatformObserved() {
+        observedPlatformUntil.set(Instant.now(clock).plus(replayRetention));
+    }
+
+    private boolean isPlatformObserved() {
+        Instant expiresAt = observedPlatformUntil.get();
+        if (expiresAt == null) {
+            return false;
+        }
+        if (Instant.now(clock).isAfter(expiresAt)) {
+            observedPlatformUntil.compareAndSet(expiresAt, null);
+            return false;
+        }
+        return true;
+    }
+
+    private void sweepExpiredObservations() {
+        Instant now = Instant.now(clock);
+        observedTenantsUntil.forEach((key, expiresAt) -> {
+            Set<SseEmitter> active = tenantEmitters.get(key);
+            if ((active == null || active.isEmpty()) && now.isAfter(expiresAt)) {
+                observedTenantsUntil.remove(key, expiresAt);
+            }
+        });
+        Instant platformExp = observedPlatformUntil.get();
+        if (platformExp != null && platformEmitters.isEmpty() && now.isAfter(platformExp)) {
+            observedPlatformUntil.compareAndSet(platformExp, null);
         }
     }
 
     protected SseEmitter createEmitter() {
-        return new SseEmitter(SSE_TIMEOUT_MS);
+        return SseResponseHeadersInterceptor.newEmitter(SSE_TIMEOUT_MS);
     }
 
     private void registerCleanup(SseEmitter emitter, Runnable cleanup) {

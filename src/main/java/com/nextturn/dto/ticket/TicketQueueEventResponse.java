@@ -1,5 +1,6 @@
 package com.nextturn.dto.ticket;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.nextturn.enums.TicketStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
@@ -16,10 +17,12 @@ import java.time.LocalDateTime;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @Schema(description = "SSE payload pushed to subscribed virtual ticket views on queue state updates")
 public class TicketQueueEventResponse {
 
     private String eventType;
+    private String reason;
     private String ticketId;
     private String ticketCode;
     private TicketStatus status;

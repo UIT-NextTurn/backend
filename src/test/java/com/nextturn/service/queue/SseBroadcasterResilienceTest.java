@@ -620,20 +620,30 @@ class SseBroadcasterResilienceTest {
         broadcaster.broadcastLobbyEvent(TENANT_CODE, "TICKET_CALLED", t2);
         broadcaster.broadcastLobbyEvent(TENANT_CODE, "TICKET_RECALLED", t2);
 
-        // 5. TV reconnects with Last-Event-ID from event 1 -> gets INITIAL_DISPLAY + both missed events in order
+        // 5. TV reconnects with Last-Event-ID from event 1 -> contiguous replay (no leading INITIAL_DISPLAY),
+        // retry: 3000 on first replayed frame, and both missed events in strict order
         broadcaster.subscribe(TENANT_CODE, event1Id);
-        assertThat(tvReconnected.getSendCount()).isEqualTo(3);
-        assertThat(tvReconnected.getRawFrames().get(0)).contains("INITIAL_DISPLAY");
-        assertThat(tvReconnected.getRawFrames().get(1)).contains("TICKET_CALLED").contains("A-002");
-        assertThat(tvReconnected.getRawFrames().get(2)).contains("TICKET_RECALLED").contains("A-002");
-        String event2Id = extractSseId(tvReconnected.getRawFrames().get(1));
-        String event3Id = extractSseId(tvReconnected.getRawFrames().get(2));
+        assertThat(tvReconnected.getSendCount()).isEqualTo(2);
+        assertThat(tvReconnected.getRawFrames().get(0))
+                .contains("retry:3000")
+                .contains("event:TICKET_CALLED")
+                .contains("A-002")
+                .doesNotContain("INITIAL_DISPLAY");
+        assertThat(tvReconnected.getRawFrames().get(1))
+                .contains("event:TICKET_RECALLED")
+                .contains("A-002");
+        String event2Id = extractSseId(tvReconnected.getRawFrames().get(0));
+        String event3Id = extractSseId(tvReconnected.getRawFrames().get(1));
+        assertThat(event1Id).contains(".");
         assertThat(event2Id).isNotEqualTo(event1Id);
         assertThat(event3Id).isNotEqualTo(event2Id);
 
-        // 6. Client sending a stale Last-Event-ID from a different server boot epoch safely gets only INITIAL_DISPLAY
-        broadcaster.subscribe(TENANT_CODE, "oldboot0-1");
+        // 6. Client sending a stale Last-Event-ID from a different server boot epoch safely gets INITIAL_DISPLAY with SERVER_RESTART
+        broadcaster.subscribe(TENANT_CODE, "oldboot0.1");
         assertThat(tvOldBoot.getSendCount()).isEqualTo(1);
+        assertThat(tvOldBoot.getRawFrames().get(0))
+                .contains("event:INITIAL_DISPLAY")
+                .contains("SERVER_RESTART");
     }
 
     @Test
