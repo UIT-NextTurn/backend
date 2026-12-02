@@ -22,6 +22,13 @@ public interface TenantDatabaseProvisioningService {
 
     boolean tenantDatabaseExists(String tenantCode);
 
+    /**
+     * Applies any pending tenant Flyway migrations if the tenant schema already exists.
+     */
+    default void migrateTenantSchema(String tenantCode) {
+        // Optional override for backward compatibility with lightweight test doubles
+    }
+
     static String resolveSchemaName(String tenantCode) {
         return TenantDatabaseProvisioningServiceImpl.resolveSchemaName(tenantCode);
     }
