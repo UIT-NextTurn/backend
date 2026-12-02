@@ -40,19 +40,40 @@ jobs:
           distribution: 'oracle'
           cache: 'maven'
 
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: |
+            maven-wrapper-${{ runner.os }}-
+
       - name: Grant execute permission for Maven wrapper
         run: chmod +x ./mvnw
 
       - name: Verify build tooling versions
+        # The wrapper downloads Maven on first use; retry to survive transient
+        # network blips (the wrapper itself has no download retry).
         run: |
+          set -euo pipefail
           java -version
-          ./mvnw -v
+          for attempt in 1 2 3 4 5; do
+            echo "Attempt ${attempt}: resolving Maven via wrapper..."
+            if ./mvnw -v; then
+              echo "Maven wrapper is ready."
+              exit 0
+            fi
+            echo "Maven wrapper bootstrap failed (attempt ${attempt}); retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Unable to bootstrap Maven wrapper after 5 attempts."
+          exit 1
 
       - name: Run automated unit & integration tests
-        run: ./mvnw -B clean test --no-transfer-progress
+        run: ./mvnw -B clean test --no-transfer-progress -Dmaven.wagon.http.retryHandler.count=5 -Dmaven.wagon.http.retryHandler.requestSentEnabled=true
 
       - name: Package executable JAR
-        run: ./mvnw -B package -DskipTests --no-transfer-progress
+        run: ./mvnw -B package -DskipTests --no-transfer-progress -Dmaven.wagon.http.retryHandler.count=5 -Dmaven.wagon.http.retryHandler.requestSentEnabled=true
 
       - name: Upload test results artifact
         uses: actions/upload-artifact@v4
