@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.Authentication;
@@ -57,6 +58,13 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
     private final DashboardStreamTokenService streamTokenService;
     private final ObjectMapper objectMapper;
 
+    /**
+     * Mirrors {@code BaseController}'s configured flag so a rejected cookie is cleared with the same
+     * {@code Secure} attribute it was issued with.
+     */
+    @Value("${nextturn.sse.stream-session.cookie-secure:false}")
+    private boolean cookieSecure;
+
     @Autowired
     public DashboardStreamSessionFilter(
             @Autowired(required = false) DashboardStreamSessionService streamSessionService,
@@ -91,7 +99,7 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
                 installAuthentication(outcome.session());
             } else if (outcome.sessionId() != null) {
                 // The client presented a session cookie that is no longer valid (revoked or expired).
-                cookieBinding.clearCookie(request, response);
+                cookieBinding.clearCookie(request, response, cookieSecure);
                 if (isExplicitlyRevoked(outcome)) {
                     LogContract.warn(log, LogDomain.SECURITY, "sse_stream_session_rejected")
                             .outcome(LogOutcome.REJECTED)
@@ -129,7 +137,7 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
         if (rawToken == null || rawToken.isBlank()) {
             rawToken = request.getParameter(STREAM_TOKEN_PARAM);
         }
-        return streamTokenService.consumeToken(rawToken, scope);
+        return streamTokenService.consumeToken(rawToken, scope, request.getHeader("Origin"));
     }
 
     // -------------------------------------------------------------------------

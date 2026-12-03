@@ -226,6 +226,27 @@ class SseErrorEnvelopeAndSecurityTest {
     }
 
     @Test
+    @DisplayName("CORS preflight permits X-Tenant-Code, Last-Event-ID, explicit origin, and credentials on both dashboard stream routes")
+    void corsPreflightPermitsDashboardStreamHeadersWithCredentials() throws Exception {
+        for (String url : List.of(
+                "/api/v1/dashboard/overview/stream",
+                "/api/v1/central/dashboard/overview/stream")) {
+            mockMvc.perform(options(url)
+                            .header(HttpHeaders.ORIGIN, "http://localhost:3000")
+                            .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                            .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "X-Tenant-Code, Last-Event-ID"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:3000"))
+                    .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"))
+                    .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
+                            org.hamcrest.Matchers.allOf(
+                                    org.hamcrest.Matchers.containsString("X-Tenant-Code"),
+                                    org.hamcrest.Matchers.containsString("Last-Event-ID")
+                            )));
+        }
+    }
+
+    @Test
     @DisplayName("Standard Spring MVC 400, 404, and 415 errors return consistent JSON envelopes")
     void mvcClientErrorsReturnStructured4xxJson() throws Exception {
         mockMvc.perform(get("/api/v1/public/tickets/recover").param("tenantCode", "shop-b"))

@@ -133,7 +133,9 @@ nextturn:
       ttl-seconds: ${SSE_STREAM_TOKEN_TTL_SECONDS:30}
     stream-session:
       # Opaque nt_stream_session cookie lifetime (revocable, stored in Valkey).
-      ttl-seconds: ${SSE_STREAM_SESSION_TTL_SECONDS:28800}
+      # 10-hour absolute cap; a separate 30-minute idle timeout is refreshed on every accepted stream.
+      ttl-seconds: ${SSE_STREAM_SESSION_TTL_SECONDS:36000}
+      idle-timeout-seconds: ${SSE_STREAM_SESSION_IDLE_TIMEOUT_SECONDS:1800}
       # Force the Secure cookie attribute even behind a plain-HTTP local reverse proxy (TLS is auto-detected).
       cookie-secure: ${SSE_STREAM_SESSION_COOKIE_SECURE:false}
     limits:

@@ -4,7 +4,6 @@ import com.nextturn.constant.DashboardEndpointConstant;
 import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
-import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
 import com.nextturn.dto.dashboard.DashboardStreamTokenResponse;
 import com.nextturn.dto.dashboard.PlatformDashboardOverviewResponse;
 import com.nextturn.dto.dashboard.TenantQuotaMonitoringResponse;
@@ -85,12 +84,13 @@ public class PlatformDashboardController extends BaseController {
             Authentication authentication,
             HttpServletRequest request
     ) {
-        acquireStreamRateLimit(request, extractUserId(currentUser));
+        acquireStreamBootstrapRateLimit(request, extractUserId(currentUser));
         DashboardStreamTokenResponse response = streamTokenService.issueToken(
                 currentUser,
                 authentication != null ? authentication.getAuthorities() : null,
                 StreamScope.PLATFORM_DASHBOARD,
-                null
+                null,
+                request.getHeader(org.springframework.http.HttpHeaders.ORIGIN)
         );
         return ResponseEntity.ok(BaseResponse.ok("Cấp token kết nối SSE toàn nền tảng thành công", response));
     }
@@ -122,9 +122,9 @@ public class PlatformDashboardController extends BaseController {
     @PostMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
     @Operation(
             summary = "Tạo phiên kết nối SSE giám sát toàn nền tảng bằng cookie HttpOnly",
-            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the platform stream without an Authorization header."
+            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the platform stream without an Authorization header. Responds 204 No Content with Cache-Control: no-store."
     )
-    public ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> createPlatformOverviewStreamSession(
+    public ResponseEntity<Void> createPlatformOverviewStreamSession(
             @Valid @RequestBody(required = false) DashboardStreamSessionRequest body,
             @CurrentUser AuthenticatedUser currentUser,
             Authentication authentication,
@@ -146,7 +146,7 @@ public class PlatformDashboardController extends BaseController {
             summary = "Thu hồi phiên kết nối SSE toàn nền tảng và xóa cookie",
             description = "Revokes the nt_stream_session session bound to the caller and clears the cookie (Max-Age=0)."
     )
-    public ResponseEntity<BaseResponse<Void>> revokePlatformOverviewStreamSession(
+    public ResponseEntity<Void> revokePlatformOverviewStreamSession(
             HttpServletRequest request,
             HttpServletResponse response
     ) {

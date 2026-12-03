@@ -83,4 +83,11 @@ public interface DashboardStreamSessionService {
      * revoked. An unknown or merely expired identifier is <em>not</em> considered revoked.
      */
     boolean isSessionRevoked(String sessionId, String userId);
+
+    /**
+     * Reports whether a session can no longer keep an already-open stream alive because it has passed its
+     * 30-minute idle timeout or 10-hour absolute lifetime (or its stored record is gone). Unlike
+     * {@link #isSessionRevoked(String, String)} this covers passive expiry, not explicit revocation.
+     */
+    boolean isSessionExpired(String sessionId);
 }

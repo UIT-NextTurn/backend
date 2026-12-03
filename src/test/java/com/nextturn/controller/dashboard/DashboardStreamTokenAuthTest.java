@@ -135,14 +135,16 @@ class DashboardStreamTokenAuthTest {
 
         // 2. Open SSE stream with ONLY ?streamToken=... (no Authorization header, no X-Tenant-Code header)
         mockMvc.perform(get("/api/v1/dashboard/overview/stream")
-                        .param("streamToken", streamToken))
+                        .param("streamToken", streamToken)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isOk());
 
         verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
 
         // 3. Replaying the exact same single-use token must be rejected with 401
         mockMvc.perform(get("/api/v1/dashboard/overview/stream")
-                        .param("streamToken", streamToken))
+                        .param("streamToken", streamToken)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -158,7 +160,8 @@ class DashboardStreamTokenAuthTest {
                 .path("data").path("streamToken").asText();
 
         mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
-                        .param("streamToken", streamToken))
+                        .param("streamToken", streamToken)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -179,14 +182,16 @@ class DashboardStreamTokenAuthTest {
                 .path("data").path("streamToken").asText();
 
         mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
-                        .param("streamToken", streamToken))
+                        .param("streamToken", streamToken)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isOk());
 
         verify(sseBroadcaster).subscribePlatformOverview();
 
         // Single-use replay rejected
         mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
-                        .param("streamToken", streamToken))
+                        .param("streamToken", streamToken)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isUnauthorized());
     }
 

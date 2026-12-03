@@ -1,9 +1,6 @@
 package com.nextturn.helper;
 
-import com.nextturn.constant.DashboardEndpointConstant;
-import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
-import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
 import com.nextturn.exception.AppException;
 import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.logging.LogContract;
@@ -21,12 +18,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
@@ -46,7 +42,7 @@ public final class DashboardStreamSessionCookieHelper {
      * Issues an {@code nt_stream_session} cookie bound to the authenticated caller (or bootstrap token)
      * and returns the session metadata response envelope.
      */
-    public static ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> issueStreamSession(
+    public static ResponseEntity<Void> issueStreamSession(
             DashboardStreamSessionService streamSessionService,
             DashboardStreamSessionFilter streamSessionFilter,
             DashboardStreamRateLimiter streamRateLimiter,
@@ -80,6 +76,10 @@ public final class DashboardStreamSessionCookieHelper {
             authorities = principal.authorities();
         } else {
             if (currentUser == null && authentication == null) {
+                // Only failed exchanges consume the per-IP budget; successful ones never do.
+                if (streamRateLimiter != null) {
+                    streamRateLimiter.tryAcquireFailedExchange(ClientIpUtil.resolve(request));
+                }
                 throw new AppException(SystemErrorCode.UNAUTHORIZED);
             }
             userId = currentUser != null ? currentUser.userId() : authentication.getName();
@@ -94,10 +94,6 @@ public final class DashboardStreamSessionCookieHelper {
             }
         }
 
-        if (streamRateLimiter != null) {
-            streamRateLimiter.tryAcquire(userId, ClientIpUtil.resolve(request));
-        }
-
         DashboardStreamSessionService.IssuedSession issued = streamSessionService.issueSession(
                 userId, email, tenantCode, streamScope, authorities);
 
@@ -108,20 +104,15 @@ public final class DashboardStreamSessionCookieHelper {
                 .field("scope", streamScope.name())
                 .emit();
 
-        DashboardStreamSessionResponse payload = DashboardStreamSessionResponse.builder()
-                .expiresInSeconds(issued.expiresInSeconds())
-                .expiresAt(LocalDateTime.ofInstant(issued.expiresAt(), ZoneId.systemDefault()))
-                .scope(streamScope.name())
-                .streamUrl(streamUrl(streamScope))
-                .cookieName(scope.cookieName())
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .build();
-        return ResponseEntity.ok(BaseResponse.ok("Đã tạo phiên kết nối SSE Dashboard", payload));
     }
 
     /**
      * Revokes the {@code nt_stream_session} session presented on the request and clears the cookie.
      */
-    public static ResponseEntity<BaseResponse<Void>> revokeStreamSession(
+    public static ResponseEntity<Void> revokeStreamSession(
             DashboardStreamSessionService streamSessionService,
             boolean cookieSecure,
             StreamSessionCookie scope,
@@ -133,12 +124,8 @@ public final class DashboardStreamSessionCookieHelper {
             streamSessionService.revokeSession(sessionId);
         }
         scope.clearCookie(request, response, cookieSecure);
-        return ResponseEntity.ok(BaseResponse.ok("Đã thu hồi phiên kết nối SSE Dashboard"));
-    }
-
-    private static String streamUrl(DashboardStreamTokenService.StreamScope streamScope) {
-        return streamScope == DashboardStreamTokenService.StreamScope.TENANT_DASHBOARD
-                ? DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM
-                : DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .build();
     }
 }

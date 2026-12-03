@@ -6,6 +6,8 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import java.net.URI;
+
 /**
  * Shared protocol constants and helpers for the {@code nt_stream_session} Dashboard SSE cookie.
  * <p>
@@ -13,17 +15,20 @@ import jakarta.servlet.http.HttpServletResponse;
  * {@code @RequireTenantAdmin} (or {@code @RequireSuperAdmin}) role rule as well.
  *
  * @param scope      stream scope the cookie is bound to
- * @param cookiePath cookie {@code Path} attribute, scoped to the matching dashboard tree
+ * @param cookiePath cookie {@code Path} attribute, scoped to the API tree
  */
 public record StreamSessionCookie(StreamScope scope, String cookiePath) {
 
     public static final String COOKIE_NAME = "nt_stream_session";
-    public static final String COOKIE_SAME_SITE = "Lax";
+    public static final String COOKIE_PATH = "/api/v1";
+    public static final String COOKIE_SAME_SITE_LAX = "Lax";
+    public static final String COOKIE_SAME_SITE_NONE = "None";
+    public static final String COOKIE_SAME_SITE = COOKIE_SAME_SITE_LAX;
 
     public static final StreamSessionCookie TENANT = new StreamSessionCookie(
-            StreamScope.TENANT_DASHBOARD, DashboardEndpointConstant.TENANT_DASHBOARD_BASE);
+            StreamScope.TENANT_DASHBOARD, COOKIE_PATH);
     public static final StreamSessionCookie PLATFORM = new StreamSessionCookie(
-            StreamScope.PLATFORM_DASHBOARD, DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE);
+            StreamScope.PLATFORM_DASHBOARD, COOKIE_PATH);
 
     public String cookieName() {
         return COOKIE_NAME;
@@ -101,16 +106,57 @@ public record StreamSessionCookie(StreamScope scope, String cookiePath) {
     }
 
     private String buildSetCookie(HttpServletRequest request, String value, long maxAgeSeconds, boolean forceSecure) {
-        StringBuilder header = new StringBuilder(160);
+        boolean secure = forceSecure || isSecureRequest(request);
+        boolean crossSite = isCrossSiteRequest(request);
+        // SameSite=None is mandatory for genuinely cross-site browser cookies and requires Secure.
+        String sameSite = (crossSite && secure) ? COOKIE_SAME_SITE_NONE : COOKIE_SAME_SITE_LAX;
+
+        StringBuilder header = new StringBuilder(170);
         header.append(COOKIE_NAME).append('=').append(value);
         header.append("; Path=").append(cookiePath);
         header.append("; Max-Age=").append(maxAgeSeconds);
         header.append("; HttpOnly");
-        header.append("; SameSite=").append(COOKIE_SAME_SITE);
-        if (forceSecure || isSecureRequest(request)) {
+        header.append("; SameSite=").append(sameSite);
+        if (secure) {
             header.append("; Secure");
         }
         return header.toString();
+    }
+
+    /**
+     * Detects a cross-site browser request from {@code Sec-Fetch-Site: cross-site} or, for HTTPS
+     * requests, from an {@code Origin} host that differs from the request host.
+     */
+    public static boolean isCrossSiteRequest(HttpServletRequest request) {
+        if (request == null) {
+            return false;
+        }
+        String secFetchSite = request.getHeader("Sec-Fetch-Site");
+        if ("cross-site".equalsIgnoreCase(secFetchSite)) {
+            return true;
+        }
+        if (!isSecureRequest(request)) {
+            return false;
+        }
+        String origin = request.getHeader("Origin");
+        if (origin == null || origin.isBlank()) {
+            return false;
+        }
+        String cleanOrigin = origin.trim();
+        if ("null".equalsIgnoreCase(cleanOrigin)) {
+            return true;
+        }
+        try {
+            URI originUri = URI.create(cleanOrigin);
+            String originHost = originUri.getHost();
+            String requestHost = request.getServerName();
+            if (originHost == null || requestHost == null) {
+                return true;
+            }
+            return !originHost.equalsIgnoreCase(requestHost.trim());
+        } catch (IllegalArgumentException ex) {
+            return true;
+        }
     }
 
     /**

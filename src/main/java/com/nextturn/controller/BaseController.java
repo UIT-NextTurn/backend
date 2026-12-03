@@ -1,9 +1,7 @@
 package com.nextturn.controller;
 
 import com.nextturn.constant.TenantHeaderConstant;
-import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
-import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
 import com.nextturn.helper.DashboardStreamSessionCookieHelper;
@@ -78,6 +76,16 @@ public abstract class BaseController {
     }
 
     /**
+     * Charges one token of the caller's per-user bootstrap budget (10/user/min) on the
+     * {@code stream-token} minting endpoint.
+     */
+    protected void acquireStreamBootstrapRateLimit(HttpServletRequest request, String userId) {
+        if (streamRateLimiter != null) {
+            streamRateLimiter.tryAcquireBootstrap(userId);
+        }
+    }
+
+    /**
      * Issues an {@code nt_stream_session} cookie bound to the caller's identity and scope.
      * <p>
      * Authentication is normally a Bearer JWT. When a single-use bootstrap {@code streamToken} is
@@ -91,7 +99,7 @@ public abstract class BaseController {
      * @param request        current HTTP request
      * @param response       current HTTP response
      */
-    protected ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> issueStreamSession(
+    protected ResponseEntity<Void> issueStreamSession(
             StreamSessionCookie scope,
             AuthenticatedUser currentUser,
             Authentication authentication,
@@ -120,7 +128,7 @@ public abstract class BaseController {
      * @param request  current HTTP request
      * @param response current HTTP response
      */
-    protected ResponseEntity<BaseResponse<Void>> revokeStreamSession(
+    protected ResponseEntity<Void> revokeStreamSession(
             StreamSessionCookie scope,
             HttpServletRequest request,
             HttpServletResponse response

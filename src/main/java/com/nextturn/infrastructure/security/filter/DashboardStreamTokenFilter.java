@@ -64,7 +64,8 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
             String rawToken = request.getParameter(STREAM_TOKEN_PARAM);
 
             if (expectedScope != null && rawToken != null && !rawToken.isBlank()) {
-                Optional<ConsumedStreamPrincipal> consumedOpt = streamTokenService.consumeToken(rawToken, expectedScope);
+                Optional<ConsumedStreamPrincipal> consumedOpt = streamTokenService.consumeToken(
+                        rawToken, expectedScope, request.getHeader("Origin"));
                 if (consumedOpt.isPresent()) {
                     ConsumedStreamPrincipal principal = consumedOpt.get();
                     JwtAuthenticationToken authentication = buildAuthentication(principal);

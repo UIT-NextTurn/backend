@@ -131,18 +131,32 @@ class DashboardStreamSessionAuthTest {
     @DisplayName("Ticket 3B: mints a long-lived HttpOnly SameSite=Lax nt_stream_session cookie bound to the tenant admin")
     void streamSession_SetsHttpOnlySameSiteLaxCookie() throws Exception {
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
                         .header("Sec-Fetch-Site", "same-origin"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.data.expiresInSeconds").value(28800))
-                .andExpect(jsonPath("$.data.scope").value("TENANT_DASHBOARD"))
-                .andExpect(jsonPath("$.data.streamUrl").value(TENANT_STREAM_URL))
-                .andExpect(jsonPath("$.data.sessionId").doesNotExist())
+                .andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andExpect(cookie().exists(SESSION_COOKIE))
                 .andExpect(cookie().httpOnly(SESSION_COOKIE, true))
                 .andExpect(cookie().sameSite(SESSION_COOKIE, "Lax"))
-                .andExpect(cookie().path(SESSION_COOKIE, "/api/v1/dashboard"));
+                .andExpect(cookie().path(SESSION_COOKIE, "/api/v1"));
+    }
+
+    @Test
+    @DisplayName("Cross-site HTTPS session minting uses SameSite=None; Secure with Path=/api/v1")
+    void streamSession_CrossSiteHttps_UsesSameSiteNoneSecure() throws Exception {
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "same-site")
+                        .header("Origin", "http://127.0.0.1:3000")
+                        .header("X-Forwarded-Proto", "https"))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Set-Cookie",
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("SameSite=None"),
+                                org.hamcrest.Matchers.containsString("Secure"),
+                                org.hamcrest.Matchers.containsString("Path=/api/v1"))));
     }
 
     @Test
@@ -173,7 +187,8 @@ class DashboardStreamSessionAuthTest {
         String bootstrap = mintBootstrapToken();
 
         mockMvc.perform(get(TENANT_STREAM_URL)
-                        .param("streamToken", bootstrap))
+                        .param("streamToken", bootstrap)
+                        .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isOk());
 
         verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
@@ -193,6 +208,7 @@ class DashboardStreamSessionAuthTest {
                 .andExpect(jsonPath("$.errorCode").value("SYS_009"));
 
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
                         .header("Sec-Fetch-Site", "cross-site"))
                 .andExpect(status().isForbidden())
@@ -220,6 +236,7 @@ class DashboardStreamSessionAuthTest {
         String bootstrap = mintBootstrapToken();
 
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .param("streamToken", bootstrap)
                         .header("Sec-Fetch-Site", "cross-site"))
                 .andExpect(status().isForbidden())
@@ -234,7 +251,8 @@ class DashboardStreamSessionAuthTest {
         mockMvc.perform(delete(TENANT_SESSION_URL)
                         .cookie(new Cookie(SESSION_COOKIE, sessionId))
                         .header("Sec-Fetch-Site", "same-origin"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andExpect(cookie().maxAge(SESSION_COOKIE, 0));
 
         mockMvc.perform(get(TENANT_STREAM_URL)
@@ -305,7 +323,7 @@ class DashboardStreamSessionAuthTest {
     @DisplayName("Ticket 3C: exceeding the per-user cap on POST .../overview/stream-token returns 429 JSON SYS_010 with Retry-After")
     void streamToken_IsGuardedByRateLimiter() throws Exception {
         doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
-                .when(rateLimiter).tryAcquire(any(), any());
+                .when(rateLimiter).tryAcquireBootstrap(any());
 
         mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
@@ -317,13 +335,13 @@ class DashboardStreamSessionAuthTest {
     }
 
     @Test
-    @DisplayName("Ticket 3C: the stream-token route asks the limiter for the caller's user and client IP")
+    @DisplayName("Ticket 3C: the stream-token route charges the caller's 10/user/min bootstrap budget")
     void streamToken_ChargesRateLimitToCallerIdentity() throws Exception {
         mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
                 .andExpect(status().isOk());
 
-        verify(rateLimiter).tryAcquire(eq("user-TENANT_ADMIN"), eq("127.0.0.1"));
+        verify(rateLimiter).tryAcquireBootstrap(eq("user-TENANT_ADMIN"));
     }
 
     @Test
@@ -359,40 +377,40 @@ class DashboardStreamSessionAuthTest {
     }
 
     @Test
-    @DisplayName("Ticket 3C: exceeding the per-user cap on POST .../overview/stream-session returns 429 JSON SYS_010 with Retry-After")
-    void streamSession_IsGuardedByRateLimiter() throws Exception {
-        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
-                .when(rateLimiter).tryAcquire(any(), any());
-
+    @DisplayName("Ticket 3C: a successful stream-session exchange never consumes the failed-exchange IP budget")
+    void streamSession_SuccessDoesNotConsumeFailedExchangeBudget() throws Exception {
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
                         .header("Sec-Fetch-Site", "same-origin"))
-                .andExpect(status().isTooManyRequests())
-                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
-                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()))
-                .andExpect(cookie().doesNotExist(SESSION_COOKIE));
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().exists(SESSION_COOKIE));
+
+        verify(rateLimiter, org.mockito.Mockito.never()).tryAcquireFailedExchange(any());
+        verify(rateLimiter, org.mockito.Mockito.never()).tryAcquire(any(), any());
     }
 
     @Test
-    @DisplayName("Ticket 3C: bootstrap-token session minting charges the rate budget to the bootstrap caller, not an anonymous user")
-    void streamSession_BootstrapMintChargesRateLimitToBootstrapUser() throws Exception {
+    @DisplayName("Ticket 3C: a successful bootstrap-token exchange also does not consume the failed-exchange budget")
+    void streamSession_BootstrapMintDoesNotConsumeFailedExchangeBudget() throws Exception {
         String bootstrap = mintBootstrapToken();
         clearInvocations(rateLimiter);
 
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .param("streamToken", bootstrap)
                         .header("Sec-Fetch-Site", "same-origin")
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
-                .andExpect(status().isOk());
+                .andExpect(status().isNoContent());
 
-        verify(rateLimiter).tryAcquire(eq("user-TENANT_ADMIN"), any());
+        verify(rateLimiter, org.mockito.Mockito.never()).tryAcquireFailedExchange(any());
     }
 
     @Test
     @DisplayName("Ticket 3C: platform stream-token minting is rate limited per superadmin and returns 429 JSON SYS_010")
     void platformStreamToken_IsGuardedByRateLimiter() throws Exception {
         doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
-                .when(rateLimiter).tryAcquire(any(), any());
+                .when(rateLimiter).tryAcquireBootstrap(any());
 
         mockMvc.perform(post("/api/v1/central/dashboard/overview/stream-token")
                         .with(authentication(authWithRole("SUPERADMIN", null))))
@@ -464,9 +482,10 @@ class DashboardStreamSessionAuthTest {
         String bootstrap = mintBootstrapToken();
 
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .param("streamToken", bootstrap)
                         .header("Sec-Fetch-Site", "same-origin"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNoContent())
                 .andExpect(cookie().exists(SESSION_COOKIE))
                 .andExpect(cookie().httpOnly(SESSION_COOKIE, true));
     }
@@ -487,6 +506,7 @@ class DashboardStreamSessionAuthTest {
     @DisplayName("Review fix: POST .../stream-session rejects mismatched X-Tenant-Code header against JWT tenant")
     void streamSession_MismatchedTenantHeader_IsRejected() throws Exception {
         mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
                         .header("X-Tenant-Code", "clinic-beta")
                         .header("Sec-Fetch-Site", "same-origin"))
@@ -495,9 +515,70 @@ class DashboardStreamSessionAuthTest {
                 .andExpect(cookie().doesNotExist(SESSION_COOKIE));
     }
 
+    @Test
+    @DisplayName("Review fix: body-less POST .../stream-session without Content-Type succeeds with Bearer + Origin")
+    void streamSession_BodylessPostWithoutContentType_Succeeds() throws Exception {
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().exists(SESSION_COOKIE))
+                .andExpect(cookie().httpOnly(SESSION_COOKIE, true));
+    }
+
+    @Test
+    @DisplayName("Requirement: stream-session exchange requires Content-Type: application/json")
+    void streamSession_RequiresJsonContentType() throws Exception {
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("plain")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.UNSUPPORTED_MEDIA_TYPE.code()));
+    }
+
+    @Test
+    @DisplayName("Requirement: a bootstrap token bound to Origin A cannot be exchanged from Origin B")
+    void streamSession_BootstrapTokenOriginMismatch_IsRejected() throws Exception {
+        String bootstrap = mintBootstrapToken("http://localhost:3000");
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .param("streamToken", bootstrap)
+                        .header("Origin", "http://localhost:5173")
+                        .header("Sec-Fetch-Site", "same-site"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(cookie().doesNotExist(SESSION_COOKIE));
+    }
+
+    @Test
+    @DisplayName("Requirement: a bootstrap token can be exchanged from the same Origin it was minted for")
+    void streamSession_BootstrapTokenSameOrigin_Succeeds() throws Exception {
+        String bootstrap = mintBootstrapToken("http://localhost:3000");
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .param("streamToken", bootstrap)
+                        .header("Origin", "http://localhost:3000")
+                        .header("Sec-Fetch-Site", "same-site"))
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().exists(SESSION_COOKIE));
+    }
+
     private String mintBootstrapToken() throws Exception {
-        MvcResult mint = mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
-                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
+        return mintBootstrapToken(null);
+    }
+
+    private String mintBootstrapToken(String origin) throws Exception {
+        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder builder =
+                post("/api/v1/dashboard/overview/stream-token")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)));
+        if (origin != null) {
+            builder.header("Origin", origin);
+        }
+        MvcResult mint = mockMvc.perform(builder)
                 .andExpect(status().isOk())
                 .andReturn();
         return objectMapper.readTree(mint.getResponse().getContentAsString())
@@ -512,9 +593,10 @@ class DashboardStreamSessionAuthTest {
 
     private String mintSessionCookie() throws Exception {
         MvcResult mint = mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
                         .header("Sec-Fetch-Site", "same-origin"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNoContent())
                 .andReturn();
         Cookie cookie = mint.getResponse().getCookie(SESSION_COOKIE);
         assertThat(cookie).isNotNull();

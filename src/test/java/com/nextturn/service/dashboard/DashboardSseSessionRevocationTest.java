@@ -19,7 +19,10 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +51,44 @@ class DashboardSseSessionRevocationTest {
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    @DisplayName("D2: an open emitter is evicted with SESSION_REVOKED once its session passes the idle timeout")
+    void expiredSession_IsEvictedOnNextHeartbeat() {
+        TenantDashboardService tenantDash = mock(TenantDashboardService.class);
+        when(tenantDash.getOverview()).thenReturn(TenantDashboardOverviewResponse.builder().build());
+
+        MutableClock sessionClock = new MutableClock(Instant.parse("2026-12-03T03:00:00Z"), ZoneId.of("UTC"));
+        DashboardStreamSessionServiceImpl expiringSessions =
+                new DashboardStreamSessionServiceImpl(null, objectMapper, sessionClock, 3_600L, 60L);
+
+        RecordingEmitter emitter = new RecordingEmitter();
+        Queue<SseEmitter> queue = new ArrayDeque<>(List.of(emitter));
+        DashboardSseBroadcasterImpl broadcaster = new DashboardSseBroadcasterImpl(tenantDash, null) {
+            @Override
+            protected SseEmitter createEmitter() {
+                return queue.remove();
+            }
+        };
+        broadcaster.setStreamSessionService(expiringSessions);
+
+        String sessionId = expiringSessions.issueSession(
+                "user-exp", "exp@clinic.vn", TENANT, StreamScope.TENANT_DASHBOARD, List.of("ROLE_TENANT_ADMIN")).sessionId();
+        signInWithSessionCookie("user-exp", sessionId, "ROLE_TENANT_ADMIN");
+        broadcaster.subscribeTenantOverview(TENANT);
+
+        assertThat(expiringSessions.isSessionExpired(sessionId)).isFalse();
+
+        // Advance past the 60s idle timeout without any new handshake refreshing the session.
+        sessionClock.advance(Duration.ofSeconds(61));
+
+        assertThat(broadcaster.sendHeartbeats()).isZero();
+        assertThat(emitter.getFrames()).anySatisfy(frame -> assertThat(frame)
+                .contains("event:SESSION_REVOKED")
+                .contains(AuthErrorCode.SESSION_REVOKED.code())
+                .contains("SESSION_REVOKED"));
+        assertThat(emitter.isCompleted()).isTrue();
     }
 
     @Test
@@ -89,7 +130,7 @@ class DashboardSseSessionRevocationTest {
         assertThat(revokedEmitter.getFrames())
                 .as("revoked subscriber receives an error frame instead of a heartbeat")
                 .anySatisfy(frame -> assertThat(frame)
-                        .contains("event:error")
+                        .contains("event:SESSION_REVOKED")
                         .contains(AuthErrorCode.SESSION_REVOKED.code())
                         .contains("SESSION_REVOKED"));
         assertThat(revokedEmitter.isCompleted()).isTrue();
@@ -137,7 +178,7 @@ class DashboardSseSessionRevocationTest {
 
         for (RecordingEmitter emitter : List.of(tenantEmitter, platformEmitter)) {
             assertThat(emitter.getFrames()).anySatisfy(frame -> assertThat(frame)
-                    .contains("event:error")
+                    .contains("event:SESSION_REVOKED")
                     .contains("SESSION_REVOKED"));
             assertThat(emitter.isCompleted()).isTrue();
         }
@@ -248,6 +289,38 @@ class DashboardSseSessionRevocationTest {
         assertThat(broadcaster.sendHeartbeats()).isZero();
         assertThat(emitter.getFrames()).anySatisfy(frame -> assertThat(frame).contains("SESSION_REVOKED"));
         assertThat(emitter.isCompleted()).isTrue();
+    }
+
+    /**
+     * Test clock whose time can be advanced to simulate idle/absolute session expiry without sleeping.
+     */
+    private static final class MutableClock extends Clock {
+        private Instant instant;
+        private final ZoneId zone;
+
+        MutableClock(Instant instant, ZoneId zone) {
+            this.instant = instant;
+            this.zone = zone;
+        }
+
+        void advance(Duration duration) {
+            instant = instant.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId newZone) {
+            return new MutableClock(instant, newZone);
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 
     /**

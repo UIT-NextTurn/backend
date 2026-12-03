@@ -173,6 +173,42 @@ class DashboardStreamRateLimiterTest {
         verify(redis, never()).expire(eq(ipKey), any(Duration.class));
     }
 
+    @Test
+    @DisplayName("Bootstrap minting enforces 10/user/min without charging the failed-exchange IP bucket")
+    void bootstrapLimit_EnforcesPerUserOnly() {
+        DashboardStreamRateLimiter limiter = inMemoryLimiter(Clock.systemUTC());
+
+        for (int i = 1; i <= 10; i++) {
+            assertThatCode(() -> limiter.tryAcquireBootstrap("user-1"))
+                    .as("bootstrap request %d within the 10/user cap", i)
+                    .doesNotThrowAnyException();
+        }
+
+        assertThatThrownBy(() -> limiter.tryAcquireBootstrap("user-1"))
+                .isInstanceOfSatisfying(AppException.class, ex -> assertThat(ex.getStatus()).isEqualTo(429));
+
+        // A different user is unaffected by user-1 exhausting their bootstrap budget.
+        assertThatCode(() -> limiter.tryAcquireBootstrap("user-2")).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("Failed exchanges enforce 20/IP/min independently of the user bootstrap limit")
+    void failedExchange_EnforcesPerIpOnly() {
+        DashboardStreamRateLimiter limiter = inMemoryLimiter(Clock.systemUTC());
+
+        for (int i = 1; i <= 20; i++) {
+            assertThatCode(() -> limiter.tryAcquireFailedExchange(IP))
+                    .as("failed exchange %d within the 20/IP cap", i)
+                    .doesNotThrowAnyException();
+        }
+
+        assertThatThrownBy(() -> limiter.tryAcquireFailedExchange(IP))
+                .isInstanceOfSatisfying(AppException.class, ex -> assertThat(ex.getStatus()).isEqualTo(429));
+
+        // The 10/user bootstrap budget is untouched by failed exchanges.
+        assertThatCode(() -> limiter.tryAcquireBootstrap("user-1")).doesNotThrowAnyException();
+    }
+
     /**
      * Deterministic {@link Clock} whose instant can be advanced by tests.
      */

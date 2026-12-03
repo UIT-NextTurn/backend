@@ -8,6 +8,7 @@ import com.nextturn.service.dashboard.impl.DashboardStreamSessionServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -25,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DashboardStreamSessionServiceTest {
 
     private static final Instant ISSUED_AT = Instant.parse("2026-12-03T08:00:00Z");
-    private static final long EIGHT_HOURS_SECONDS = 28_800L;
+    private static final long TEN_HOURS_SECONDS = 36_000L;
+    private static final long IDLE_TIMEOUT_SECONDS = 1_800L;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -35,7 +37,8 @@ class DashboardStreamSessionServiceTest {
     @BeforeEach
     void setUp() {
         clock = new MutableClock(ISSUED_AT);
-        sessionService = new DashboardStreamSessionServiceImpl(null, objectMapper, clock, EIGHT_HOURS_SECONDS);
+        sessionService = new DashboardStreamSessionServiceImpl(
+                null, objectMapper, clock, TEN_HOURS_SECONDS, IDLE_TIMEOUT_SECONDS);
     }
 
     private IssuedSession issueTenantSession(List<String> authorities) {
@@ -50,8 +53,8 @@ class DashboardStreamSessionServiceTest {
         IssuedSession issued = issueTenantSession(List.of("ROLE_TENANT_ADMIN", "ROLE_TENANT_ADMIN"));
 
         assertThat(issued.sessionId()).hasSize(43); // 32 random bytes -> unpadded Base64 URL
-        assertThat(issued.expiresInSeconds()).isEqualTo(EIGHT_HOURS_SECONDS);
-        assertThat(issued.expiresAt()).isEqualTo(ISSUED_AT.plusSeconds(EIGHT_HOURS_SECONDS));
+        assertThat(issued.expiresInSeconds()).isEqualTo(TEN_HOURS_SECONDS);
+        assertThat(issued.expiresAt()).isEqualTo(ISSUED_AT.plusSeconds(TEN_HOURS_SECONDS));
 
         Optional<ConsumedStreamSession> resolved = sessionService.resolveSession(issued.sessionId());
         assertThat(resolved).isPresent();
@@ -63,13 +66,68 @@ class DashboardStreamSessionServiceTest {
     }
 
     @Test
-    @DisplayName("A session expires after its configured TTL")
+    @DisplayName("A session expires after its configured 10-hour absolute TTL")
     void session_ExpiresAfterTtl() {
         IssuedSession issued = issueTenantSession(List.of("ROLE_TENANT_ADMIN"));
 
-        clock.advanceSeconds(EIGHT_HOURS_SECONDS);
+        // Keep the idle timeout refreshed so only the absolute cap can expire it.
+        for (int elapsed = 0; elapsed < 35_700; elapsed += 1_700) {
+            clock.advanceSeconds(1_700);
+            assertThat(sessionService.resolveSession(issued.sessionId())).isPresent();
+        }
 
+        clock.advanceSeconds(400);
         assertThat(sessionService.resolveSession(issued.sessionId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("A session expires after 30 minutes without an accepted stream connection")
+    void session_ExpiresAfterIdleTimeout() {
+        IssuedSession issued = issueTenantSession(List.of("ROLE_TENANT_ADMIN"));
+
+        clock.advanceSeconds(IDLE_TIMEOUT_SECONDS - 1);
+        assertThat(sessionService.resolveSession(issued.sessionId())).isPresent();
+
+        clock.advanceSeconds(IDLE_TIMEOUT_SECONDS + 1);
+        assertThat(sessionService.resolveSession(issued.sessionId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Accepting a stream connection refreshes the 30-minute idle timeout")
+    void resolveSession_RefreshesIdleTimeout() {
+        IssuedSession issued = issueTenantSession(List.of("ROLE_TENANT_ADMIN"));
+
+        clock.advanceSeconds(1_700);
+        assertThat(sessionService.resolveSession(issued.sessionId())).isPresent();
+
+        clock.advanceSeconds(1_700);
+        assertThat(sessionService.resolveSession(issued.sessionId())).isPresent();
+
+        clock.advanceSeconds(1_801);
+        assertThat(sessionService.resolveSession(issued.sessionId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("The raw session identifier is never used as the stored Valkey key (SHA-256 only)")
+    void issueSession_StoresOnlyTheSessionHash() throws Exception {
+        StringRedisTemplate redis = org.mockito.Mockito.mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.data.redis.core.ValueOperations<String, String> valueOps =
+                org.mockito.Mockito.mock(org.springframework.data.redis.core.ValueOperations.class);
+        org.mockito.Mockito.when(redis.opsForValue()).thenReturn(valueOps);
+        DashboardStreamSessionService hashingService = new DashboardStreamSessionServiceImpl(
+                redis, objectMapper, clock, TEN_HOURS_SECONDS, IDLE_TIMEOUT_SECONDS);
+
+        IssuedSession issued = hashingService.issueSession(
+                "user-1", "admin@nextturn.vn", "clinic-alpha",
+                StreamScope.TENANT_DASHBOARD, List.of("ROLE_TENANT_ADMIN"));
+
+        String expectedHash = DashboardStreamSessionServiceImpl.hashSessionId(issued.sessionId());
+        org.mockito.Mockito.verify(valueOps).set(
+                org.mockito.ArgumentMatchers.eq(
+                        com.nextturn.constant.ValkeyKeyConstant.sseStreamSessionKey(expectedHash)),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(Duration.class));
     }
 
     @Test

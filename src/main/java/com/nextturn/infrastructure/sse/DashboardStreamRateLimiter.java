@@ -72,6 +72,37 @@ public class DashboardStreamRateLimiter {
     }
 
     /**
+     * Consumes one token from the caller's per-user bucket only (10/user/min) for the
+     * {@code stream-token} bootstrap endpoint.
+     *
+     * @throws AppException with {@link SystemErrorCode#RATE_LIMIT_EXCEEDED} (HTTP 429) when exhausted.
+     */
+    public void tryAcquireBootstrap(String userId) {
+        if (isOverLimit(ValkeyKeyConstant.sseRateLimitUserKey(userId), maxPerUserPerMinute, "user")) {
+            throw new AppException(
+                    SystemErrorCode.RATE_LIMIT_EXCEEDED,
+                    "Bạn đã tạo token kết nối dashboard quá nhiều lần (" + maxPerUserPerMinute + " lần/phút). Vui lòng thử lại sau."
+            );
+        }
+    }
+
+    /**
+     * Consumes one token from the client-IP bucket only (20/IP/min). Used exclusively for
+     * <em>failed</em> {@code stream-session} exchanges so successful connections never burn the
+     * failed-attempt budget.
+     *
+     * @throws AppException with {@link SystemErrorCode#RATE_LIMIT_EXCEEDED} (HTTP 429) when exhausted.
+     */
+    public void tryAcquireFailedExchange(String clientIp) {
+        if (isOverLimit(ValkeyKeyConstant.sseRateLimitIpKey(clientIp), maxPerIpPerMinute, "ip")) {
+            throw new AppException(
+                    SystemErrorCode.RATE_LIMIT_EXCEEDED,
+                    "Địa chỉ IP của bạn đã có quá nhiều lần tạo phiên dashboard thất bại (" + maxPerIpPerMinute + " lần/phút). Vui lòng thử lại sau."
+            );
+        }
+    }
+
+    /**
      * Consumes one token from the caller's per-user and per-IP buckets.
      *
      * @throws AppException with {@link SystemErrorCode#RATE_LIMIT_EXCEEDED} (HTTP 429) when either bucket is exhausted.

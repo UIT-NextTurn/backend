@@ -10,6 +10,7 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
 import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
@@ -79,6 +80,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private SseEventReplayBuffer<DashboardSseEventResponse> platformReplayBuffer;
     private SseHeartbeatExecutor heartbeatExecutor;
     private DashboardStreamSessionService streamSessionService;
+    private SseCoalescingExecutor deliveryExecutor;
 
     @Autowired
     public DashboardSseBroadcasterImpl(
@@ -140,6 +142,15 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     }
 
     /**
+     * Optional fan-out executor used to detect delivery gaps and force one reset snapshot instead of
+     * replaying an incomplete tail.
+     */
+    @Autowired(required = false)
+    public void setDeliveryExecutor(SseCoalescingExecutor deliveryExecutor) {
+        this.deliveryExecutor = deliveryExecutor;
+    }
+
+    /**
      * Optional registry used to honour {@code SESSION_REVOKED} on open connections within one heartbeat tick.
      */
     @Autowired(required = false)
@@ -187,7 +198,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                     emitter,
                     key,
                     lastEventId,
-                    null,
+                    SseSubscriptionHelper.resolveResetReason(deliveryExecutor, key, null),
                     tenantReplayBuffer,
                     lastDeliveredSeq,
                     "INITIAL_SNAPSHOT",
@@ -243,7 +254,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                     emitter,
                     PLATFORM_CHANNEL_KEY,
                     lastEventId,
-                    null,
+                    SseSubscriptionHelper.resolveResetReason(deliveryExecutor, PLATFORM_CHANNEL_KEY, null),
                     platformReplayBuffer,
                     lastDeliveredSeq,
                     "INITIAL_SNAPSHOT",
@@ -399,7 +410,8 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private boolean sendHeartbeat(SseEmitter emitter, String scopeKey) {
         try {
             EmitterSessionBinding binding = emitterSessions.get(emitter);
-            if (streamSessionService != null && binding != null && isBindingRevoked(binding)) {
+            if (streamSessionService != null && binding != null
+                    && (isBindingRevoked(binding) || isBindingExpired(binding))) {
                 return evictRevokedEmitter(emitter, scopeKey, binding);
             }
             synchronized (emitter) {
@@ -435,6 +447,23 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     }
 
     /**
+     * True when the dashboard stream session behind this emitter has passed its idle or absolute expiry,
+     * so an already-open stream cannot outlive the 30-minute idle window or 10-hour absolute cap.
+     */
+    private boolean isBindingExpired(EmitterSessionBinding binding) {
+        try {
+            return streamSessionService.isSessionExpired(binding.sessionId());
+        } catch (RuntimeException ex) {
+            // Fail open for one tick: expiry is re-evaluated on the next heartbeat.
+            LogContract.warn(log, LogDomain.SECURITY, "dashboard_sse_expiry_check")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+            return false;
+        }
+    }
+
+    /**
      * Pushes a terminal {@code error}/{@code SESSION_REVOKED} frame so the browser stops reconnecting with
      * the dead cookie, then completes the emitter and returns {@code false} so the registry releases its slot.
      */
@@ -442,7 +471,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         synchronized (emitter) {
             try {
                 emitter.send(SseEmitter.event()
-                        .name("error")
+                        .name("SESSION_REVOKED")
                         .data(Map.of(
                                 "errorCode", AuthErrorCode.SESSION_REVOKED.code(),
                                 "reason", "SESSION_REVOKED"

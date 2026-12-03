@@ -86,7 +86,7 @@ class DashboardStreamCookieRevocationEvictionTest {
 
         assertThat(broadcaster.sendHeartbeats()).isZero();
         assertThat(emitter.getFrames()).anySatisfy(frame -> assertThat(frame)
-                .contains("event:error")
+                .contains("event:SESSION_REVOKED")
                 .contains("AUTH_023")
                 .contains("SESSION_REVOKED"));
         assertThat(emitter.isCompleted()).isTrue();

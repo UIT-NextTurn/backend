@@ -14,6 +14,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -27,8 +30,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * Default implementation of {@link DashboardStreamSessionService} backed by Valkey with a bounded
  * in-memory fallback for environments where Valkey is unavailable.
  * <p>
- * Each browser Dashboard stream session is an opaque 256-bit identifier (never a JWT) stored with a
- * bounded TTL and strictly bound to {@code (userId, email, tenantCode, scope, authorities)}.
+ * Each browser Dashboard stream session is an opaque 256-bit identifier (never a JWT) transmitted only
+ * inside the {@code HttpOnly} cookie. The server never persists the raw identifier: it stores a
+ * SHA-256 hash of it as the Valkey key and in the in-memory index. Sessions are bounded by a
+ * 10-hour absolute lifetime and a 30-minute idle timeout that is refreshed whenever a stream
+ * connection is accepted, and remain strictly bound to
+ * {@code (userId, email, tenantCode, scope, authorities)}.
  */
 @Service
 public class DashboardStreamSessionServiceImpl implements DashboardStreamSessionService {
@@ -38,13 +45,16 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
     private static final int SESSION_BYTE_LENGTH = 32;
     private static final long MIN_TTL_SECONDS = 60L;
     private static final long MAX_TTL_SECONDS = 86_400L;
+    private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 1_800L;
     private static final long REVOCATION_TTL_SECONDS = 86_400L;
     private static final int MAX_FALLBACK_ENTRIES = 10_000;
+    private static final String HASH_ALGORITHM = "SHA-256";
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final long ttlSeconds;
+    private final long idleTimeoutSeconds;
 
     private final ConcurrentHashMap<String, StoredStreamSession> fallbackStore = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> fallbackRevokedSessions = new ConcurrentHashMap<>();
@@ -54,21 +64,37 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
     public DashboardStreamSessionServiceImpl(
             @Autowired(required = false) StringRedisTemplate redisTemplate,
             @Autowired(required = false) ObjectMapper objectMapper,
-            @Value("${nextturn.sse.stream-session.ttl-seconds:28800}") long configuredTtlSeconds
+            @Value("${nextturn.sse.stream-session.ttl-seconds:36000}") long configuredTtlSeconds,
+            @Value("${nextturn.sse.stream-session.idle-timeout-seconds:1800}") long configuredIdleTimeoutSeconds
     ) {
-        this(redisTemplate, objectMapper, Clock.systemDefaultZone(), configuredTtlSeconds);
+        this(redisTemplate, objectMapper, Clock.systemDefaultZone(), configuredTtlSeconds, configuredIdleTimeoutSeconds);
     }
 
+    /**
+     * Backwards-compatible constructor defaulting the idle timeout to 30 minutes.
+     */
     public DashboardStreamSessionServiceImpl(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
             Clock clock,
             long configuredTtlSeconds
     ) {
+        this(redisTemplate, objectMapper, clock, configuredTtlSeconds, DEFAULT_IDLE_TIMEOUT_SECONDS);
+    }
+
+    public DashboardStreamSessionServiceImpl(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            Clock clock,
+            long configuredTtlSeconds,
+            long configuredIdleTimeoutSeconds
+    ) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper().findAndRegisterModules();
         this.clock = clock != null ? clock : Clock.systemDefaultZone();
         this.ttlSeconds = Math.max(MIN_TTL_SECONDS, Math.min(MAX_TTL_SECONDS, configuredTtlSeconds));
+        long idle = configuredIdleTimeoutSeconds > 0 ? configuredIdleTimeoutSeconds : DEFAULT_IDLE_TIMEOUT_SECONDS;
+        this.idleTimeoutSeconds = Math.max(MIN_TTL_SECONDS, Math.min(ttlSeconds, idle));
     }
 
     @Override
@@ -100,16 +126,19 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
                         .toList();
 
         Instant now = Instant.now(clock);
-        Instant expiresAt = now.plusSeconds(ttlSeconds);
+        long absoluteExpiresAt = now.plusSeconds(ttlSeconds).toEpochMilli();
+        long idleExpiresAt = Math.min(now.plusSeconds(idleTimeoutSeconds).toEpochMilli(), absoluteExpiresAt);
         StoredStreamSession stored = new StoredStreamSession(
                 cleanUserId,
                 cleanEmail,
                 cleanTenant,
                 scope,
                 authorityNames,
-                expiresAt.toEpochMilli()
+                now.toEpochMilli(),
+                idleExpiresAt,
+                absoluteExpiresAt
         );
-        storeSession(sessionId, stored);
+        storeSession(hashSessionId(sessionId), stored, secondsUntil(idleExpiresAt, now));
 
         LogContract.debug(log, LogDomain.SECURITY, "sse_stream_session_issued")
                 .outcome(LogOutcome.SUCCESS)
@@ -117,7 +146,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
                 .field("scope", scope.name())
                 .emit();
 
-        return new IssuedSession(sessionId, ttlSeconds, expiresAt);
+        return new IssuedSession(sessionId, ttlSeconds, Instant.ofEpochMilli(absoluteExpiresAt));
     }
 
     @Override
@@ -126,21 +155,32 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
             return Optional.empty();
         }
         String cleanSessionId = sessionId.trim();
-        if (hasSessionTombstone(cleanSessionId)) {
+        String sessionKey = hashSessionId(cleanSessionId);
+        if (hasSessionTombstone(sessionKey)) {
             return Optional.empty();
         }
-        StoredStreamSession stored = fetchSession(cleanSessionId);
+        StoredStreamSession stored = fetchSession(sessionKey);
         if (stored == null) {
             return Optional.empty();
         }
-        if (Instant.now(clock).toEpochMilli() >= stored.expiresAtEpochMilli()) {
-            deleteSession(cleanSessionId);
+        Instant now = Instant.now(clock);
+        long nowMillis = now.toEpochMilli();
+        if (nowMillis >= stored.absoluteExpiresAtEpochMilli() || nowMillis >= stored.idleExpiresAtEpochMilli()) {
+            deleteSession(sessionKey);
             return Optional.empty();
         }
         if (stored.userId() != null && isUserRevoked(stored.userId())) {
             return Optional.empty();
         }
-        return Optional.of(toConsumedSession(cleanSessionId, stored));
+
+        // A successful stream handshake refreshes the idle timeout (clamped to the absolute lifetime).
+        long refreshedIdleExpiresAt = Math.min(
+                now.plusSeconds(idleTimeoutSeconds).toEpochMilli(),
+                stored.absoluteExpiresAtEpochMilli());
+        StoredStreamSession refreshed = stored.withActivity(nowMillis, refreshedIdleExpiresAt);
+        storeSession(sessionKey, refreshed, secondsUntil(refreshedIdleExpiresAt, now));
+
+        return Optional.of(toConsumedSession(cleanSessionId, refreshed));
     }
 
     private static ConsumedStreamSession toConsumedSession(String sessionId, StoredStreamSession stored) {
@@ -159,8 +199,9 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         if (sessionId == null || sessionId.isBlank()) {
             return Optional.empty();
         }
-        StoredStreamSession stored = fetchSession(sessionId.trim());
-        return stored == null ? Optional.empty() : Optional.of(toConsumedSession(sessionId.trim(), stored));
+        String cleanSessionId = sessionId.trim();
+        StoredStreamSession stored = fetchSession(hashSessionId(cleanSessionId));
+        return stored == null ? Optional.empty() : Optional.of(toConsumedSession(cleanSessionId, stored));
     }
 
     @Override
@@ -168,9 +209,9 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
-        String cleanSessionId = sessionId.trim();
-        deleteSession(cleanSessionId);
-        markRevokedSessions(cleanSessionId);
+        String sessionKey = hashSessionId(sessionId.trim());
+        deleteSession(sessionKey);
+        markRevokedSessions(sessionKey);
         LogContract.info(log, LogDomain.SECURITY, "sse_stream_session_revoked")
                 .outcome(LogOutcome.SUCCESS)
                 .emit();
@@ -193,21 +234,61 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         if (sessionId == null || sessionId.isBlank()) {
             return false;
         }
-        return hasSessionTombstone(sessionId.trim()) || (userId != null && !userId.isBlank() && isUserRevoked(userId));
+        return hasSessionTombstone(hashSessionId(sessionId.trim()))
+                || (userId != null && !userId.isBlank() && isUserRevoked(userId));
+    }
+
+    @Override
+    public boolean isSessionExpired(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return false;
+        }
+        String sessionKey = hashSessionId(sessionId.trim());
+        StoredStreamSession stored = fetchSession(sessionKey);
+        if (stored == null) {
+            // Removed from the store: either revoked, past its Valkey TTL, or unknown. None of these may
+            // keep an already-open dashboard stream alive.
+            return true;
+        }
+        long nowMillis = Instant.now(clock).toEpochMilli();
+        boolean expired = nowMillis >= stored.absoluteExpiresAtEpochMilli()
+                || nowMillis >= stored.idleExpiresAtEpochMilli();
+        if (expired) {
+            deleteSession(sessionKey);
+        }
+        return expired;
     }
 
     // -------------------------------------------------------------------------
-    // Valkey-backed store with bounded in-memory fallback
+    // Hash-only Valkey store with bounded in-memory fallback
     // -------------------------------------------------------------------------
 
-    private void storeSession(String sessionId, StoredStreamSession stored) {
+    /**
+     * SHA-256 hashes the raw cookie value so the raw 256-bit session identifier is never persisted.
+     */
+    public static String hashSessionId(String rawSessionId) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance(HASH_ALGORITHM);
+            byte[] hashed = digest.digest(rawSessionId.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hashed);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is not available", ex);
+        }
+    }
+
+    private static long secondsUntil(long epochMillis, Instant now) {
+        long millis = epochMillis - now.toEpochMilli();
+        return Math.max(1L, Duration.ofMillis(millis).getSeconds());
+    }
+
+    private void storeSession(String sessionKey, StoredStreamSession stored, long ttlSeconds) {
         if (redisTemplate != null) {
             try {
                 String json = objectMapper.writeValueAsString(stored);
                 redisTemplate.opsForValue().set(
-                        ValkeyKeyConstant.sseStreamSessionKey(sessionId),
+                        ValkeyKeyConstant.sseStreamSessionKey(sessionKey),
                         json,
-                        Duration.ofSeconds(ttlSeconds)
+                        Duration.ofSeconds(Math.max(1L, ttlSeconds))
                 );
                 return;
             } catch (Exception ex) {
@@ -219,14 +300,14 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         }
         pruneExpiredFallbackSessions();
         if (fallbackStore.size() < MAX_FALLBACK_ENTRIES) {
-            fallbackStore.put(sessionId, stored);
+            fallbackStore.put(sessionKey, stored);
         }
     }
 
-    private StoredStreamSession fetchSession(String sessionId) {
+    private StoredStreamSession fetchSession(String sessionKey) {
         if (redisTemplate != null) {
             try {
-                String json = redisTemplate.opsForValue().get(ValkeyKeyConstant.sseStreamSessionKey(sessionId));
+                String json = redisTemplate.opsForValue().get(ValkeyKeyConstant.sseStreamSessionKey(sessionKey));
                 if (json != null && !json.isBlank()) {
                     return objectMapper.readValue(json, StoredStreamSession.class);
                 }
@@ -237,13 +318,13 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
                         .emit();
             }
         }
-        return fallbackStore.get(sessionId);
+        return fallbackStore.get(sessionKey);
     }
 
-    private void deleteSession(String sessionId) {
+    private void deleteSession(String sessionKey) {
         if (redisTemplate != null) {
             try {
-                redisTemplate.delete(ValkeyKeyConstant.sseStreamSessionKey(sessionId));
+                redisTemplate.delete(ValkeyKeyConstant.sseStreamSessionKey(sessionKey));
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.SECURITY, "sse_stream_session_delete_fallback")
                         .outcome(LogOutcome.DEGRADED)
@@ -251,20 +332,20 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
                         .emit();
             }
         }
-        fallbackStore.remove(sessionId);
+        fallbackStore.remove(sessionKey);
     }
 
-    private boolean hasSessionTombstone(String sessionId) {
+    private boolean hasSessionTombstone(String sessionKey) {
         if (redisTemplate != null) {
             try {
-                if (Boolean.TRUE.equals(redisTemplate.hasKey(ValkeyKeyConstant.sseStreamSessionKey(revocationKey(sessionId))))) {
+                if (Boolean.TRUE.equals(redisTemplate.hasKey(ValkeyKeyConstant.sseStreamSessionKey(revocationKey(sessionKey))))) {
                     return true;
                 }
             } catch (Exception ex) {
                 logRevocationLookupFallback("sse_stream_session_revocation_read_fallback", ex);
             }
         }
-        return fallbackRevokedSessions.getOrDefault(sessionId, 0L) > Instant.now(clock).toEpochMilli();
+        return fallbackRevokedSessions.getOrDefault(sessionKey, 0L) > Instant.now(clock).toEpochMilli();
     }
 
     private boolean isUserRevoked(String userId) {
@@ -284,12 +365,12 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         return fallbackRevokedUsers.getOrDefault(cleanUserId, 0L) > Instant.now(clock).toEpochMilli();
     }
 
-    private void markRevokedSessions(String sessionId) {
+    private void markRevokedSessions(String sessionKey) {
         long expiresAtMillis = Instant.now(clock).plusSeconds(REVOCATION_TTL_SECONDS).toEpochMilli();
         if (redisTemplate != null) {
             try {
                 redisTemplate.opsForValue().set(
-                        ValkeyKeyConstant.sseStreamSessionKey(revocationKey(sessionId)),
+                        ValkeyKeyConstant.sseStreamSessionKey(revocationKey(sessionKey)),
                         "1",
                         Duration.ofSeconds(REVOCATION_TTL_SECONDS)
                 );
@@ -300,7 +381,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
                         .emit();
             }
         }
-        fallbackRevokedSessions.put(sessionId, expiresAtMillis);
+        fallbackRevokedSessions.put(sessionKey, expiresAtMillis);
     }
 
     private void markRevokedUser(String userId) {
@@ -324,7 +405,10 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
 
     private void pruneExpiredFallbackSessions() {
         long nowMillis = Instant.now(clock).toEpochMilli();
-        fallbackStore.entrySet().removeIf(entry -> entry.getValue().expiresAtEpochMilli() < nowMillis);
+        fallbackStore.entrySet().removeIf(entry -> {
+            StoredStreamSession stored = entry.getValue();
+            return nowMillis >= stored.absoluteExpiresAtEpochMilli() || nowMillis >= stored.idleExpiresAtEpochMilli();
+        });
         fallbackRevokedSessions.entrySet().removeIf(entry -> entry.getValue() < nowMillis);
         fallbackRevokedUsers.entrySet().removeIf(entry -> entry.getValue() < nowMillis);
     }
@@ -340,8 +424,8 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
      * Revocation markers live under the session prefix so a single namespace holds both the live
      * session and its tombstone; the tombstone is distinguished by a fixed suffix.
      */
-    private static String revocationKey(String sessionId) {
-        return sessionId + ":revoked";
+    private static String revocationKey(String sessionKey) {
+        return sessionKey + ":revoked";
     }
 
     private record StoredStreamSession(
@@ -350,7 +434,22 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
             String tenantCode,
             StreamScope scope,
             List<String> authorities,
-            long expiresAtEpochMilli
+            long lastActivityAtEpochMilli,
+            long idleExpiresAtEpochMilli,
+            long absoluteExpiresAtEpochMilli
     ) {
+
+        StoredStreamSession withActivity(long activityAtEpochMilli, long refreshedIdleExpiresAtEpochMilli) {
+            return new StoredStreamSession(
+                    userId,
+                    email,
+                    tenantCode,
+                    scope,
+                    authorities,
+                    activityAtEpochMilli,
+                    refreshedIdleExpiresAtEpochMilli,
+                    absoluteExpiresAtEpochMilli
+            );
+        }
     }
 }

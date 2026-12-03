@@ -79,7 +79,8 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
             AuthenticatedUser caller,
             Collection<? extends GrantedAuthority> authorities,
             StreamScope scope,
-            String tenantCode
+            String tenantCode,
+            String origin
     ) {
         if (scope == null) {
             throw new IllegalArgumentException("StreamScope must not be null");
@@ -115,6 +116,7 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
                 cleanTenant,
                 scope,
                 authorityNames,
+                normalizeOrigin(origin),
                 expiresAtInstant.toEpochMilli()
         );
 
@@ -134,7 +136,7 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
     }
 
     @Override
-    public Optional<ConsumedStreamPrincipal> consumeToken(String rawToken, StreamScope expectedScope) {
+    public Optional<ConsumedStreamPrincipal> consumeToken(String rawToken, StreamScope expectedScope, String requestOrigin) {
         if (rawToken == null || rawToken.isBlank() || expectedScope == null) {
             return Optional.empty();
         }
@@ -150,6 +152,13 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
         if (stored.scope() != expectedScope) {
             return Optional.empty();
         }
+        if (stored.boundOrigin() != null
+                && !stored.boundOrigin().equals(normalizeOrigin(requestOrigin))) {
+            LogContract.warn(log, LogDomain.SECURITY, "sse_stream_token_origin_mismatch")
+                    .outcome(LogOutcome.REJECTED)
+                    .emit();
+            return Optional.empty();
+        }
         return Optional.of(new ConsumedStreamPrincipal(
                 stored.userId(),
                 stored.email(),
@@ -157,6 +166,33 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
                 stored.scope(),
                 stored.authorities() != null ? stored.authorities() : List.of()
         ));
+    }
+
+    /**
+     * Normalizes an {@code Origin} to a stable {@code scheme://host[:port]} form for binding and comparison.
+     */
+    static String normalizeOrigin(String origin) {
+        if (origin == null || origin.isBlank()) {
+            return null;
+        }
+        String cleanOrigin = origin.trim();
+        if ("null".equalsIgnoreCase(cleanOrigin)) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(cleanOrigin);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) {
+                return cleanOrigin.toLowerCase(java.util.Locale.ROOT);
+            }
+            int port = uri.getPort();
+            return port == -1
+                    ? scheme.toLowerCase(java.util.Locale.ROOT) + "://" + host.toLowerCase(java.util.Locale.ROOT)
+                    : scheme.toLowerCase(java.util.Locale.ROOT) + "://" + host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
+        } catch (IllegalArgumentException ex) {
+            return cleanOrigin.toLowerCase(java.util.Locale.ROOT);
+        }
     }
 
     private void storeToken(String token, StoredStreamToken stored) {
@@ -213,6 +249,7 @@ public class DashboardStreamTokenServiceImpl implements DashboardStreamTokenServ
             String tenantCode,
             StreamScope scope,
             List<String> authorities,
+            String boundOrigin,
             long expiresAtEpochMilli
     ) {
     }

@@ -6,7 +6,6 @@ import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.CancellationNoShowAnalyticsResponse;
 import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
-import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
 import com.nextturn.dto.dashboard.DashboardStreamTokenResponse;
 import com.nextturn.dto.dashboard.FeedbackTrendAnalyticsResponse;
 import com.nextturn.dto.dashboard.ServicePerformanceAnalyticsResponse;
@@ -100,12 +99,13 @@ public class TenantDashboardController extends BaseController {
             HttpServletRequest request
     ) {
         String tenantCode = ensureTenantContext(headerTenantCode);
-        acquireStreamRateLimit(request, extractUserId(currentUser));
+        acquireStreamBootstrapRateLimit(request, extractUserId(currentUser));
         DashboardStreamTokenResponse response = streamTokenService.issueToken(
                 currentUser,
                 authentication != null ? authentication.getAuthorities() : null,
                 StreamScope.TENANT_DASHBOARD,
-                tenantCode
+                tenantCode,
+                request.getHeader(org.springframework.http.HttpHeaders.ORIGIN)
         );
         return ResponseEntity.ok(BaseResponse.ok("Cấp token kết nối SSE Dashboard thành công", response));
     }
@@ -139,9 +139,9 @@ public class TenantDashboardController extends BaseController {
     @PostMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
     @Operation(
             summary = "Tạo phiên kết nối SSE Dashboard bằng cookie HttpOnly",
-            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the Dashboard stream without an Authorization header. Requires a Bearer JWT or a single-use bootstrap streamToken."
+            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the Dashboard stream without an Authorization header. Requires a Bearer JWT or a single-use bootstrap streamToken. Responds 204 No Content with Cache-Control: no-store."
     )
-    public ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> createOverviewStreamSession(
+    public ResponseEntity<Void> createOverviewStreamSession(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
             @Valid @RequestBody(required = false) DashboardStreamSessionRequest body,
             @CurrentUser AuthenticatedUser currentUser,
@@ -168,7 +168,7 @@ public class TenantDashboardController extends BaseController {
             summary = "Thu hồi phiên kết nối SSE Dashboard và xóa cookie",
             description = "Revokes the nt_stream_session session bound to the caller and clears the cookie (Max-Age=0)."
     )
-    public ResponseEntity<BaseResponse<Void>> revokeOverviewStreamSession(
+    public ResponseEntity<Void> revokeOverviewStreamSession(
             HttpServletRequest request,
             HttpServletResponse response
     ) {

@@ -8,6 +8,7 @@ import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -97,10 +98,51 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
         }
 
         String origin = request.getHeader(HttpHeaders.ORIGIN);
-        if (origin != null && !origin.isBlank() && !isAllowedOrigin(origin.trim())) {
-            return Rejection.originNotAllowed(origin.trim());
+        if (origin != null && !origin.isBlank()) {
+            return isAllowedOrigin(origin.trim()) ? null : Rejection.originNotAllowed(origin.trim());
         }
-        return null;
+
+        // No Origin: only same-origin/same-site browser requests are trustworthy. Non-browser
+        // Bearer callers are exempted earlier; credential-less stream reads fall through to 401.
+        if (!requiresBrowserOriginCheck(request)) {
+            return null;
+        }
+        if ("same-origin".equalsIgnoreCase(secFetchSite) || "same-site".equalsIgnoreCase(secFetchSite)) {
+            return null;
+        }
+        return Rejection.missingOrigin();
+    }
+
+    /**
+     * Exchange requests always require an origin signal; stream reads only when a browser credential
+     * (the session cookie or a bootstrap token) is actually present.
+     */
+    private boolean requiresBrowserOriginCheck(HttpServletRequest request) {
+        if (HttpMethod.POST.matches(request.getMethod()) || HttpMethod.DELETE.matches(request.getMethod())) {
+            return true;
+        }
+        if (!HttpMethod.GET.matches(request.getMethod())) {
+            return false;
+        }
+        return hasSessionCookie(request) || hasBootstrapToken(request);
+    }
+
+    private static boolean hasSessionCookie(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
+            return false;
+        }
+        for (Cookie cookie : cookies) {
+            if (cookie != null && StreamSessionCookie.COOKIE_NAME.equals(cookie.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasBootstrapToken(HttpServletRequest request) {
+        String token = request.getParameter(DashboardStreamTokenFilter.STREAM_TOKEN_PARAM);
+        return token != null && !token.isBlank();
     }
 
     /**
@@ -166,6 +208,10 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
 
         static Rejection originNotAllowed(String origin) {
             return new Rejection(HttpStatus.FORBIDDEN, "origin-not-allowed:" + origin);
+        }
+
+        static Rejection missingOrigin() {
+            return new Rejection(HttpStatus.FORBIDDEN, "missing-origin");
         }
     }
 }
