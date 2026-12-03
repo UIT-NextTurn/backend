@@ -329,9 +329,9 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
         // 2. Resolve existing user or auto-provision central record within fine-grained TransactionTemplate
         CentralUser user = executeInTransaction(status -> resolveOrCreateUser(contact));
 
-        // 3. Synchronize identity with Keycloak IAM outside DB transaction
+        // 3. Synchronize identity with Keycloak IAM outside DB transaction, linking central_user_id
         String identityContact = user.getEmail() != null ? user.getEmail() : user.getPhoneNumber();
-        keycloakTokenService.syncCustomerIdentity(identityContact, user.getFullName());
+        keycloakTokenService.syncCustomerIdentity(identityContact, user.getFullName(), user.getId());
 
         // 4. Issue centralized Keycloak tokens with 30-day session lifetime (REQ-AUTH-07)
         return keycloakTokenService.issueCustomerTokens(identityContact, user.getId());
@@ -451,9 +451,9 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
                 resolveOrUpdateWidgetCustomer(email, phone, cleanFullName)
         );
 
-        // 5. Synchronize with Keycloak and issue 30-day customer session tokens without OTP
+        // 5. Synchronize with Keycloak (linking central_user_id) and issue 30-day customer session tokens without OTP
         String identityContact = user.getEmail() != null ? user.getEmail() : user.getPhoneNumber();
-        keycloakTokenService.syncCustomerIdentity(identityContact, user.getFullName());
+        keycloakTokenService.syncCustomerIdentity(identityContact, user.getFullName(), user.getId());
         return keycloakTokenService.issueCustomerTokens(identityContact, user.getId());
     }
 

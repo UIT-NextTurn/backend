@@ -94,7 +94,15 @@ public class SecurityContextHelper {
 
         if (auth instanceof JwtAuthenticationToken jwtAuth) {
             Jwt jwt = jwtAuth.getToken();
-            String userId = jwt.getSubject();
+            // Customer JWTs carry central_user_id = central__users.id so domain ownership
+            // (e.g. central__global_user_appointments.user_id) resolves correctly.
+            // Staff JWTs have no such claim and continue to resolve the Keycloak subject.
+            // Use the raw claim value: getClaimAsString throws IllegalArgumentException when a
+            // misconfigured mapper emits a list/non-string value, which would fail the request.
+            Object rawCentralUserId = jwt.getClaim("central_user_id");
+            String userId = (rawCentralUserId instanceof String s && !s.isBlank())
+                    ? s
+                    : jwt.getSubject();
             String email = extractEmail(jwt);
             String tenantId = extractTenantId(jwt);
             return Optional.of(new AuthenticatedUser(userId, email, tenantId, roles, jwt));

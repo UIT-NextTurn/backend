@@ -295,7 +295,7 @@ class CustomerAuthServiceTest {
 
         // Verify that centralUserRepository.save was NEVER called because user already existed
         verify(centralUserRepository, never()).save(any());
-        verify(keycloakTokenService).syncCustomerIdentity("patient@clinic.com", "Alex Nguyen");
+        verify(keycloakTokenService).syncCustomerIdentity("patient@clinic.com", "Alex Nguyen", "usr-patient-persistent-999");
         verify(keycloakTokenService).issueCustomerTokens("patient@clinic.com", "usr-patient-persistent-999");
     }
 
@@ -336,7 +336,7 @@ class CustomerAuthServiceTest {
         assertThat(savedUser.getEmail()).isEqualTo("firsttimer@domain.com");
         assertThat(savedUser.getStatus()).isEqualTo(UserStatus.ACTIVE);
         assertThat(savedUser.getFullName()).isEqualTo("Firsttimer");
-        verify(keycloakTokenService).syncCustomerIdentity("firsttimer@domain.com", "Firsttimer");
+        verify(keycloakTokenService).syncCustomerIdentity(eq("firsttimer@domain.com"), eq("Firsttimer"), any());
     }
 
     @Test
@@ -389,7 +389,7 @@ class CustomerAuthServiceTest {
         when(centralUserRepository.findByEmailIgnoreCaseAndIsDeletedFalse("kcblocked@domain.com"))
                 .thenReturn(Optional.of(existingUser));
 
-        when(keycloakTokenService.syncCustomerIdentity("kcblocked@domain.com", "KC Blocked"))
+        when(keycloakTokenService.syncCustomerIdentity("kcblocked@domain.com", "KC Blocked", "usr-blocked-kc-123"))
                 .thenThrow(new AuthException(AuthErrorCode.USER_BLOCKED, "Customer account is disabled in Keycloak"));
 
         CustomerVerifyOtpRequest request = CustomerVerifyOtpRequest.builder()
@@ -512,7 +512,7 @@ class CustomerAuthServiceTest {
         assertThat(response).isNotNull();
         assertThat(response.getAccessToken()).isEqualTo("jwt-widget-sso-token");
         verify(otpService, never()).verifyOtp(any(), any());
-        verify(keycloakTokenService).syncCustomerIdentity("member@enterprise.vn", "Nguyễn Văn Thành Viên");
+        verify(keycloakTokenService).syncCustomerIdentity(eq("member@enterprise.vn"), eq("Nguyễn Văn Thành Viên"), any());
     }
 
     @Test
