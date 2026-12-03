@@ -148,6 +148,7 @@ public class TenantDatabaseProvisioningServiceImpl implements TenantDatabaseProv
     /**
      * Checks if a tenant database already exists.
      */
+    @Override
     public boolean tenantDatabaseExists(String tenantCode) {
         validateTenantCode(tenantCode);
         String schemaName = resolveSchemaName(tenantCode);
@@ -174,6 +175,22 @@ public class TenantDatabaseProvisioningServiceImpl implements TenantDatabaseProv
                     .emit();
             return false;
         }
+    }
+
+    @Override
+    public void migrateTenantSchema(String tenantCode) {
+        validateTenantCode(tenantCode);
+        String schemaName = resolveSchemaName(tenantCode);
+        if (masterDataSource == null || !tenantDatabaseExists(tenantCode)) {
+            LogContract.debug(log, LogDomain.TENANT, "schema_migrate")
+                    .outcome(LogOutcome.SKIPPED)
+                    .tenant(tenantCode)
+                    .field("schema", schemaName)
+                    .reason(masterDataSource == null ? "Master dataSource not configured" : "Tenant schema does not exist")
+                    .emit();
+            return;
+        }
+        runFlywayMigration(schemaName);
     }
 
     private void createDatabaseIfNotExists(String schemaName) {

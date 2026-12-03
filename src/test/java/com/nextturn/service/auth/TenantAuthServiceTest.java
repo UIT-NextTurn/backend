@@ -1,6 +1,7 @@
 package com.nextturn.service.auth;
 
 import com.nextturn.dto.auth.AuthTokenResponse;
+import com.nextturn.dto.auth.LogoutRequest;
 import com.nextturn.dto.auth.RefreshTokenRequest;
 import com.nextturn.dto.auth.TenantAuthRequest;
 import com.nextturn.dto.auth.TenantAuthResponse;
@@ -13,6 +14,9 @@ import com.nextturn.helper.KeycloakAuthHelper;
 import com.nextturn.infrastructure.security.keycloak.KeycloakTokenService;
 import com.nextturn.repository.auth.CentralTenantRepository;
 import com.nextturn.service.auth.impl.TenantAuthServiceImpl;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -24,7 +28,13 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -54,8 +64,63 @@ class TenantAuthServiceTest {
     @Mock
     private KeycloakTokenService keycloakTokenService;
 
+    @Mock
+    private DashboardStreamSessionService streamSessionService;
+
     @InjectMocks
     private TenantAuthServiceImpl service;
+
+    @BeforeEach
+    void wireOptionalCollaborators() {
+        // Spring wires optional collaborators through setters; mirror that so logout revocation is exercised.
+        service.setStreamSessionService(streamSessionService);
+    }
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static void signIn(String sub) {
+        Jwt jwt = Jwt.withTokenValue("mock-jwt-" + sub)
+                .header("alg", "RS256")
+                .subject(sub)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(jwt, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN")), sub));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: logout revokes every Dashboard SSE session bound to the signed-in user before clearing the context")
+    void logout_RevokesDashboardStreamSessionsForCurrentUser() {
+        signIn("user-uuid-77");
+
+        service.logout(new LogoutRequest(null), null);
+
+        verify(streamSessionService).revokeAllForUser("user-uuid-77");
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: logout still revokes the Keycloak refresh token when the caller authenticates with it")
+    void logout_RevokesRefreshTokenAndDashboardStreamSessions() {
+        signIn("user-uuid-78");
+
+        service.logout(new LogoutRequest("refresh-token-abc"), "Bearer mock");
+
+        verify(keycloakTokenService).logout("refresh-token-abc");
+        verify(streamSessionService).revokeAllForUser("user-uuid-78");
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: an anonymous logout does not revoke any dashboard stream session")
+    void logout_AnonymousCallerDoesNotRevokeStreamSessions() {
+        service.logout(new LogoutRequest(null), null);
+
+        verifyNoInteractions(streamSessionService);
+    }
 
     @Test
     @DisplayName("Should successfully authenticate active tenant, invoke helper for login URL, and map response")

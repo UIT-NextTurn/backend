@@ -1,25 +1,153 @@
 package com.nextturn.controller;
 
 import com.nextturn.constant.TenantHeaderConstant;
+import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
+import com.nextturn.helper.DashboardStreamSessionCookieHelper;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
+import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
+import com.nextturn.infrastructure.security.filter.StreamSessionCookie;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
+import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.infrastructure.sse.DashboardStreamRateLimiter;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
+import com.nextturn.util.ClientIpUtil;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 
 /**
  * Abstract base controller providing cross-cutting helper methods for multi-tenant context binding,
- * header-to-parameter synchronization validation, and authenticated principal resolution
+ * header-to-parameter synchronization validation, authenticated principal resolution, and issuance or
+ * revocation of the browser {@code nt_stream_session} Dashboard SSE cookie
  * (*lớp điều khiển cơ sở cung cấp các hàm dùng chung cho ngữ cảnh đa tổ chức và xác thực*).
  */
 public abstract class BaseController {
 
     private static final Logger log = LoggerFactory.getLogger(BaseController.class);
+
+    /**
+     * Forces the {@code Secure} attribute on {@code nt_stream_session} cookies (TLS is auto-detected too).
+     */
+    @Value("${nextturn.sse.stream-session.cookie-secure:false}")
+    private boolean cookieSecure;
+
+    private DashboardStreamSessionService streamSessionService;
+    private DashboardStreamSessionFilter streamSessionFilter;
+    private DashboardStreamRateLimiter streamRateLimiter;
+
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
+    }
+
+    @Autowired(required = false)
+    public void setStreamSessionFilter(DashboardStreamSessionFilter streamSessionFilter) {
+        this.streamSessionFilter = streamSessionFilter;
+    }
+
+    @Autowired(required = false)
+    public void setStreamRateLimiter(DashboardStreamRateLimiter streamRateLimiter) {
+        this.streamRateLimiter = streamRateLimiter;
+    }
+
+    /**
+     * Charges one token of the caller's dashboard SSE budget (10/user/min and 20/IP/min).
+     * <p>
+     * The limiter is optional so web-layer slice tests that do not import it keep booting; when
+     * present, an exhausted bucket surfaces as {@code SYS_010} -> HTTP 429 + {@code Retry-After}.
+     *
+     * @param request    current HTTP request (client IP resolution), may be {@code null}
+     * @param userId     resolved caller subject, may be {@code null} only when an anonymous call would be rejected anyway
+     */
+    protected void acquireStreamRateLimit(HttpServletRequest request, String userId) {
+        if (streamRateLimiter != null) {
+            streamRateLimiter.tryAcquire(userId, ClientIpUtil.resolve(request));
+        }
+    }
+
+    /**
+     * Charges one token of the caller's per-user bootstrap budget (10/user/min) on the
+     * {@code stream-token} minting endpoint.
+     */
+    protected void acquireStreamBootstrapRateLimit(HttpServletRequest request, String userId) {
+        if (streamRateLimiter != null) {
+            streamRateLimiter.tryAcquireBootstrap(userId);
+        }
+    }
+
+    /**
+     * Issues an {@code nt_stream_session} cookie bound to the caller's identity and scope.
+     * <p>
+     * Authentication is normally a Bearer JWT. When a single-use bootstrap {@code streamToken} is
+     * supplied (body field or {@code ?streamToken=...}) it is consumed instead, which is how a plain
+     * browser can obtain the cookie after the initial bootstrap step.
+     *
+     * @param scope          cookie scope (tenant or platform)
+     * @param currentUser    resolved caller, may be {@code null} when only a bootstrap token is given
+     * @param authentication current authentication (authorities), may be {@code null}
+     * @param body           optional request body carrying a bootstrap token
+     * @param request        current HTTP request
+     * @param response       current HTTP response
+     */
+    protected ResponseEntity<Void> issueStreamSession(
+            StreamSessionCookie scope,
+            AuthenticatedUser currentUser,
+            Authentication authentication,
+            DashboardStreamSessionRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        return DashboardStreamSessionCookieHelper.issueStreamSession(
+                streamSessionService,
+                streamSessionFilter,
+                streamRateLimiter,
+                cookieSecure,
+                scope,
+                currentUser,
+                authentication,
+                body,
+                request,
+                response
+        );
+    }
+
+    /**
+     * Revokes the {@code nt_stream_session} session presented on the request and clears the cookie.
+     *
+     * @param scope    cookie scope (tenant or platform)
+     * @param request  current HTTP request
+     * @param response current HTTP response
+     */
+    protected ResponseEntity<Void> revokeStreamSession(
+            StreamSessionCookie scope,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        return DashboardStreamSessionCookieHelper.revokeStreamSession(
+                streamSessionService,
+                cookieSecure,
+                scope,
+                request,
+                response
+        );
+    }
+
+    /**
+     * Resolves the currently authenticated user.
+     */
+    protected AuthenticatedUser currentUser() {
+        return SecurityContextHelper.resolveCurrentUser().orElse(null);
+    }
 
     /**
      * Resolves the effective tenant code from HTTP header ({@code X-Tenant-Code}) or query parameter

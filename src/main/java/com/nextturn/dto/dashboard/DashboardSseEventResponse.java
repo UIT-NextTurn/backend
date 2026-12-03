@@ -20,6 +20,7 @@ import java.time.LocalDateTime;
 public class DashboardSseEventResponse {
 
     private String eventType;
+    private String reason;
     private String scope;
     private String tenantCode;
     private LocalDateTime occurredAt;

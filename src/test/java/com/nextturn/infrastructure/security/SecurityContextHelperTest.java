@@ -89,4 +89,74 @@ class SecurityContextHelperTest {
         assertThat(user2).isPresent();
         assertThat(user2.get().tenantId()).isEqualTo("hospital-north");
     }
+
+    @Test
+    @DisplayName("Should prefer central_user_id claim over sub for customer JWTs")
+    void shouldPreferCentralUserIdClaimOverSubject() {
+        Jwt customerJwt = Jwt.withTokenValue("mock-customer")
+                .header("alg", "none")
+                .subject("kc-keycloak-user-uuid")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60))
+                .claim("email", "customer@example.com")
+                .claim("central_user_id", "central-user-uuid-123")
+                .build();
+
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(customerJwt, Collections.emptyList()));
+
+        Optional<AuthenticatedUser> user = helper.getCurrentUser();
+        assertThat(user).isPresent();
+        assertThat(user.get().userId()).isEqualTo("central-user-uuid-123");
+        assertThat(helper.getCurrentUserId()).contains("central-user-uuid-123");
+    }
+
+    @Test
+    @DisplayName("Should fall back to sub when central_user_id claim is absent (staff JWTs)")
+    void shouldFallBackToSubjectWhenCentralUserIdAbsent() {
+        Jwt staffJwt = Jwt.withTokenValue("mock-staff")
+                .header("alg", "none")
+                .subject("staff-keycloak-uuid-456")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60))
+                .claim("email", "staff@clinic.com")
+                .build();
+
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(staffJwt, Collections.emptyList()));
+
+        Optional<AuthenticatedUser> user = helper.getCurrentUser();
+        assertThat(user).isPresent();
+        assertThat(user.get().userId()).isEqualTo("staff-keycloak-uuid-456");
+    }
+
+    @Test
+    @DisplayName("Should fall back to sub when central_user_id claim is blank")
+    void shouldFallBackToSubjectWhenCentralUserIdBlank() {
+        Jwt customerJwt = Jwt.withTokenValue("mock-customer-blank")
+                .header("alg", "none")
+                .subject("kc-keycloak-user-uuid")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60))
+                .claim("central_user_id", "   ")
+                .build();
+
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(customerJwt, Collections.emptyList()));
+
+        assertThat(helper.getCurrentUserId()).contains("kc-keycloak-user-uuid");
+    }
+
+    @Test
+    @DisplayName("Should fall back to sub when central_user_id claim is a non-string value")
+    void shouldFallBackToSubjectWhenCentralUserIdNonString() {
+        Jwt customerJwt = Jwt.withTokenValue("mock-customer-nonstring")
+                .header("alg", "none")
+                .subject("kc-keycloak-user-uuid")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60))
+                .claim("central_user_id", List.of("central-user-1", "central-user-2"))
+                .build();
+
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(customerJwt, Collections.emptyList()));
+
+        assertThat(helper.getCurrentUserId()).contains("kc-keycloak-user-uuid");
+    }
 }

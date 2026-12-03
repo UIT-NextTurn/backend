@@ -14,7 +14,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.Authentication;
@@ -24,6 +23,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -45,10 +45,6 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(DashboardStreamTokenFilter.class);
 
     public static final String STREAM_TOKEN_PARAM = "streamToken";
-    private static final String TENANT_STREAM_URI =
-            DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
-    private static final String PLATFORM_STREAM_URI =
-            DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
 
     private final DashboardStreamTokenService streamTokenService;
 
@@ -64,11 +60,12 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
             @NonNull FilterChain filterChain
     ) throws ServletException, IOException {
         if (streamTokenService != null && isEligibleRequest(request)) {
-            StreamScope expectedScope = resolveExpectedScope(request.getRequestURI());
+            StreamScope expectedScope = resolveExpectedScope(request);
             String rawToken = request.getParameter(STREAM_TOKEN_PARAM);
 
             if (expectedScope != null && rawToken != null && !rawToken.isBlank()) {
-                Optional<ConsumedStreamPrincipal> consumedOpt = streamTokenService.consumeToken(rawToken, expectedScope);
+                Optional<ConsumedStreamPrincipal> consumedOpt = streamTokenService.consumeToken(
+                        rawToken, expectedScope, request.getHeader("Origin"));
                 if (consumedOpt.isPresent()) {
                     ConsumedStreamPrincipal principal = consumedOpt.get();
                     JwtAuthenticationToken authentication = buildAuthentication(principal);
@@ -93,23 +90,35 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
     }
 
     private boolean isEligibleRequest(HttpServletRequest request) {
-        if (!HttpMethod.GET.matches(request.getMethod())) {
+        if (!HttpMethod.GET.matches(request.getMethod()) && !HttpMethod.POST.matches(request.getMethod())) {
             return false;
         }
-        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-        if (authHeader != null && !authHeader.isBlank()) {
+        if (StreamFilterSupport.hasBearerHeader(request)) {
             return false;
         }
         Authentication existing = SecurityContextHolder.getContext().getAuthentication();
         return existing == null || !existing.isAuthenticated();
     }
 
-    private StreamScope resolveExpectedScope(String uri) {
-        if (TENANT_STREAM_URI.equals(uri)) {
-            return StreamScope.TENANT_DASHBOARD;
+    private StreamScope resolveExpectedScope(HttpServletRequest request) {
+        String uri = UrlPathHelper.defaultInstance.getRequestUri(request);
+        String method = request.getMethod();
+        if (HttpMethod.GET.matches(method)) {
+            if (StreamFilterSupport.TENANT_STREAM_URI.equals(uri)) {
+                return StreamScope.TENANT_DASHBOARD;
+            }
+            if (StreamFilterSupport.PLATFORM_STREAM_URI.equals(uri)) {
+                return StreamScope.PLATFORM_DASHBOARD;
+            }
+            return null;
         }
-        if (PLATFORM_STREAM_URI.equals(uri)) {
-            return StreamScope.PLATFORM_DASHBOARD;
+        if (HttpMethod.POST.matches(method)) {
+            if (StreamFilterSupport.TENANT_SESSION_URI.equals(uri)) {
+                return StreamScope.TENANT_DASHBOARD;
+            }
+            if (StreamFilterSupport.PLATFORM_SESSION_URI.equals(uri)) {
+                return StreamScope.PLATFORM_DASHBOARD;
+            }
         }
         return null;
     }

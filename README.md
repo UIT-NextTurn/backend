@@ -160,6 +160,40 @@ Or directly using the Maven wrapper:
   ./mvnw test
   ```
 
+### 4. Database-Only Migration (One-Shot CLI)
+Apply pending Flyway migrations to `nextturn_master` and every tenant schema **without starting
+Tomcat, security, JPA, or SSE**. This lets you run pure-DB / Expand / Contract migrations on a live
+deployment without restarting the backend (and without dropping open SSE streams).
+
+```bash
+# Jar already built (mvnw -DskipTests package)
+java -jar target/backend-0.0.1-SNAPSHOT.jar --nextturn.migration-only=true
+```
+
+Equivalent triggers: JVM property `-Dnextturn.migration-only=true`, or env `NEXTTURN_MIGRATION_ONLY=true`.
+
+Options (CLI args override JVM props / env vars / `.env`):
+
+| Option | Default | Purpose |
+|---|---|---|
+| `--spring.datasource.url` (or `SPRING_DATASOURCE_URL`) | from `.env` | Target MySQL URL; required |
+| `--spring.datasource.username` / `SPRING_DATASOURCE_USERNAME` | `nextturn` | DB user |
+| `--spring.datasource.password` / `SPRING_DATASOURCE_PASSWORD` | from `.env` | DB password |
+| `--nextturn.migration.include-central` | `true` | Migrate `nextturn_master` |
+| `--nextturn.migration.include-tenants` | `true` | Migrate all tenant schemas |
+| `--nextturn.migration.tenants=shop-b,spa-a` | all | Restrict to specific tenant codes |
+| `--nextturn.migration.central-locations` | `classpath:db/migration/central` | Central migrations |
+| `--nextturn.migration.tenant-locations` | `classpath:db/migration/tenant` | Tenant migrations |
+| `--nextturn.migration.baseline-on-migrate` | `true` | Flyway baseline |
+
+Tenant discovery reads `central__tenants` (`status` ACTIVE/SUSPENDED, `is_deleted = 0`). The process
+exits `0` on success, `1` on any failure. Use `--nextturn.migration.tenants=` to target a single
+schema during a rolling Expand step.
+
+> Startup auto-migration (`TenantSchemaMigrationRunner`) is controlled by
+> `nextturn.multitenancy.migrate-tenants-on-startup` (default `true`). In production/staging prefer
+> `false` and run this CLI as a separate CI/CD migration job before rolling out a new backend build.
+
 
 ---
 

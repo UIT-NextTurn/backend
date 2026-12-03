@@ -127,14 +127,27 @@ nextturn:
     heartbeat:
       enabled: ${SSE_HEARTBEAT_ENABLED:true}
       interval-ms: ${SSE_HEARTBEAT_INTERVAL_MS:20000}
+      parallelism: ${SSE_HEARTBEAT_PARALLELISM:8}
+      await-timeout-ms: ${SSE_HEARTBEAT_AWAIT_TIMEOUT_MS:5000}
     stream-token:
       ttl-seconds: ${SSE_STREAM_TOKEN_TTL_SECONDS:30}
+    stream-session:
+      # Opaque nt_stream_session cookie lifetime (revocable, stored in Valkey).
+      # 10-hour absolute cap; a separate 30-minute idle timeout is refreshed on every accepted stream.
+      ttl-seconds: ${SSE_STREAM_SESSION_TTL_SECONDS:36000}
+      idle-timeout-seconds: ${SSE_STREAM_SESSION_IDLE_TIMEOUT_SECONDS:1800}
+      # Force the Secure cookie attribute even behind a plain-HTTP local reverse proxy (TLS is auto-detected).
+      cookie-secure: ${SSE_STREAM_SESSION_COOKIE_SECURE:false}
     limits:
       max-subscribers-per-tenant: ${SSE_MAX_SUBSCRIBERS_PER_TENANT:1000}
       max-platform-subscribers: ${SSE_MAX_PLATFORM_SUBSCRIBERS:200}
       max-total-subscribers: ${SSE_MAX_TOTAL_SUBSCRIBERS:6000}
     replay:
       buffer-size: ${SSE_REPLAY_BUFFER_SIZE:100}
+    rate-limit:
+      max-per-user-per-minute: ${SSE_RATE_LIMIT_MAX_PER_USER_PER_MINUTE:10}
+      max-per-ip-per-minute: ${SSE_RATE_LIMIT_MAX_PER_IP_PER_MINUTE:20}
+      window-seconds: ${SSE_RATE_LIMIT_WINDOW_SECONDS:60}
 
 # -------------------------------------------------------------------
 # Structured Logging Pattern (MDC traceId & tenantCode)

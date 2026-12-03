@@ -9,6 +9,12 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseEventReplayBuffer.ReplayPlan;
+import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
+import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
+import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
+import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
+import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
 import com.nextturn.infrastructure.sse.TenantSseConnectionLimiter;
 import com.nextturn.service.ticket.TenantTicketQueryService;
 import com.nextturn.service.ticket.TenantTicketSseBroadcaster;
@@ -20,12 +26,18 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -40,7 +52,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
      * Long-lived emitter (no artificial 30-minute cutoff); dead peers are evicted by periodic heartbeats.
      */
     private static final long SSE_TIMEOUT_MS = 0L;
-    private static final long SSE_RECONNECT_TIME_MS = 3000L;
+    private static final Duration DEFAULT_TICKET_RETENTION = Duration.ofMinutes(10);
 
     /**
      * Maps {@code queueKey (tenantCode:serviceId:workDate)} -> ({@code ticketId} -> lock-free set of active {@link SseEmitter}s).
@@ -48,16 +60,36 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
      */
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Set<SseEmitter>>> queueSubscribers =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, Instant>> observedTickets =
+            new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, AtomicLong> lastDeliveredSeq = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SseEmitter, Runnable> slotCleanups = new ConcurrentHashMap<>();
     private final AtomicLong globalBroadcastCounter = new AtomicLong(0L);
 
     private final TenantTicketQueryService ticketQueryService;
     private TenantSseConnectionLimiter connectionLimiter;
-    private SseEventReplayBuffer<TicketQueueEventResponse> replayBuffer = new SseEventReplayBuffer<>();
+    private Clock clock = Clock.systemDefaultZone();
+    private int replayBufferSize = SseEventReplayBuffer.DEFAULT_MAX_EVENTS_PER_CHANNEL;
+    private Duration replayRetention = DEFAULT_TICKET_RETENTION;
+    private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
+    private SseEventReplayBuffer<TicketQueueEventResponse> replayBuffer;
+    private SseHeartbeatExecutor heartbeatExecutor;
+    private SseCoalescingExecutor deliveryExecutor;
 
     @Autowired
     public TenantTicketSseBroadcasterImpl(@Autowired(required = false) TenantTicketQueryService ticketQueryService) {
+        this(ticketQueryService, Clock.systemDefaultZone(), new SseReplayMemoryTracker());
+    }
+
+    public TenantTicketSseBroadcasterImpl(
+            TenantTicketQueryService ticketQueryService,
+            Clock clock,
+            SseReplayMemoryTracker replayMemoryTracker
+    ) {
         this.ticketQueryService = ticketQueryService;
+        this.clock = clock != null ? clock : Clock.systemDefaultZone();
+        this.replayMemoryTracker = replayMemoryTracker != null ? replayMemoryTracker : new SseReplayMemoryTracker();
+        rebuildReplayBuffer();
     }
 
     @Autowired(required = false)
@@ -67,7 +99,48 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
 
     @Autowired(required = false)
     public void setReplayBufferSize(@Value("${nextturn.sse.replay.buffer-size:100}") int replayBufferSize) {
-        this.replayBuffer = new SseEventReplayBuffer<>(replayBufferSize);
+        this.replayBufferSize = replayBufferSize;
+        rebuildReplayBuffer();
+    }
+
+    @Autowired(required = false)
+    public void setReplayRetentionMinutes(@Value("${nextturn.sse.replay.ticket-ttl-minutes:10}") long ttlMinutes) {
+        this.replayRetention = Duration.ofMinutes(Math.max(1L, ttlMinutes));
+        rebuildReplayBuffer();
+    }
+
+    @Autowired(required = false)
+    public void setReplayMemoryTracker(SseReplayMemoryTracker replayMemoryTracker) {
+        if (replayMemoryTracker != null) {
+            this.replayMemoryTracker = replayMemoryTracker;
+            rebuildReplayBuffer();
+        }
+    }
+
+    @Autowired(required = false)
+    public void setClock(Clock clock) {
+        if (clock != null) {
+            this.clock = clock;
+            rebuildReplayBuffer();
+        }
+    }
+
+    @Autowired(required = false)
+    public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
+        this.heartbeatExecutor = heartbeatExecutor;
+    }
+
+    /**
+     * Optional fan-out executor used to detect delivery gaps and force one reset snapshot instead of
+     * replaying an incomplete tail.
+     */
+    @Autowired(required = false)
+    public void setDeliveryExecutor(SseCoalescingExecutor deliveryExecutor) {
+        this.deliveryExecutor = deliveryExecutor;
+    }
+
+    private void rebuildReplayBuffer() {
+        this.replayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
     }
 
     @Override
@@ -89,9 +162,9 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
 
         long broadcastEpochBeforeRead = globalBroadcastCounter.get();
-        TicketResponse snapshot;
+        TicketResponse firstSnapshot;
         try {
-            snapshot = ticketQueryService.getTicketDetails(ticketId);
+            firstSnapshot = ticketQueryService.getTicketDetails(ticketId);
         } catch (RuntimeException ex) {
             if (connectionLimiter != null) {
                 connectionLimiter.releaseTenantSlot(tenantKey);
@@ -99,76 +172,114 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
             throw ex;
         }
 
-        String resolvedTicketId = snapshot.getId();
-        String queueKey = buildQueueKey(tenantKey, snapshot.getServiceId(), snapshot.getWorkDate());
+        String resolvedTicketId = firstSnapshot.getId();
+        String queueKey = buildQueueKey(tenantKey, firstSnapshot.getServiceId(), firstSnapshot.getWorkDate());
         String ticketChannelKey = buildTicketChannelKey(queueKey, resolvedTicketId);
+
+        if (isTerminalStatus(firstSnapshot.getStatus())) {
+            ReplayPlan<TicketQueueEventResponse> terminalPlan = (lastEventId != null && !lastEventId.isBlank())
+                    ? replayBuffer.planSubscription(ticketChannelKey, lastEventId)
+                    : null;
+            if (terminalPlan == null || !terminalPlan.contiguous() || terminalPlan.events().isEmpty()) {
+                if (connectionLimiter != null) {
+                    connectionLimiter.releaseTenantSlot(tenantKey);
+                }
+                return null;
+            }
+            SseEmitter terminalEmitter = createEmitter();
+            if (connectionLimiter != null) {
+                slotCleanups.put(terminalEmitter, () -> connectionLimiter.releaseTenantSlot(tenantKey));
+            }
+            Runnable terminalCleanup = () -> releaseTicketSlotOnly(terminalEmitter);
+            terminalEmitter.onCompletion(terminalCleanup);
+            terminalEmitter.onTimeout(terminalCleanup);
+            terminalEmitter.onError(ex -> terminalCleanup.run());
+
+            boolean first = true;
+            for (BufferedEvent<TicketQueueEventResponse> missed : terminalPlan.events()) {
+                String eventName = missed.eventName() != null ? missed.eventName() : missed.payload().getEventType();
+                if (!SseSubscriptionHelper.sendFrame(terminalEmitter, eventName, missed.eventId(), missed.payload(), first)) {
+                    terminalCleanup.run();
+                    return terminalEmitter;
+                }
+                first = false;
+            }
+            terminalEmitter.complete();
+            terminalCleanup.run();
+            return terminalEmitter;
+        }
+
+        markTicketObserved(queueKey, resolvedTicketId);
         SseEmitter emitter = createEmitter();
+        if (connectionLimiter != null) {
+            slotCleanups.put(emitter, () -> connectionLimiter.releaseTenantSlot(tenantKey));
+        }
 
         Runnable cleanup = () -> removeTicketEmitter(tenantKey, queueKey, resolvedTicketId, emitter);
         emitter.onCompletion(cleanup);
         emitter.onTimeout(cleanup);
         emitter.onError(ex -> cleanup.run());
 
-        synchronized (emitter) {
-            queueSubscribers.compute(queueKey, (k, existingChannel) -> {
-                ConcurrentHashMap<String, Set<SseEmitter>> channel =
-                        existingChannel != null ? existingChannel : new ConcurrentHashMap<>();
-                channel.compute(resolvedTicketId, (tk, existingSet) -> {
-                    Set<SseEmitter> set = existingSet != null ? existingSet : ConcurrentHashMap.newKeySet();
-                    set.add(emitter);
-                    return set;
-                });
-                return channel;
-            });
-            AtomicLong deliveredTracker = new AtomicLong(0L);
-            lastDeliveredSeq.put(emitter, deliveredTracker);
-
-            // Close snapshot-vs-registration race: if a broadcast occurred during initial DB read, refresh snapshot once
-            if (globalBroadcastCounter.get() != broadcastEpochBeforeRead) {
-                try {
-                    snapshot = ticketQueryService.getTicketDetails(resolvedTicketId);
-                } catch (Exception ignored) {
-                    // Fall back to already fetched snapshot
-                }
-            }
-
-            long seqBeforeSend = replayBuffer.currentSequence(ticketChannelKey);
-            String snapshotEventId = replayBuffer.currentEventId(ticketChannelKey);
-
-            if (!sendEvent(emitter, toEvent("INITIAL_SNAPSHOT", snapshot), snapshotEventId, true)) {
-                cleanup.run();
-                return emitter;
-            }
-
-            long clientSeq = replayBuffer.parseSequenceIfSameEpoch(lastEventId);
-            long maxSentSeq = seqBeforeSend;
-            if (clientSeq >= 0L) {
-                for (BufferedEvent<TicketQueueEventResponse> missed : replayBuffer.eventsAfter(ticketChannelKey, clientSeq)) {
-                    if (!sendEvent(emitter, missed.payload(), missed.eventId(), false)) {
-                        cleanup.run();
-                        return emitter;
-                    }
-                    maxSentSeq = Math.max(maxSentSeq, missed.sequence());
-                }
-            }
-            deliveredTracker.set(maxSentSeq);
+        try {
+            SseSubscriptionHelper.subscribeWithReplay(
+                    emitter,
+                    ticketChannelKey,
+                    lastEventId,
+                    SseSubscriptionHelper.resolveResetReason(deliveryExecutor, ticketChannelKey, null),
+                    replayBuffer,
+                    lastDeliveredSeq,
+                    "INITIAL_SNAPSHOT",
+                    reason -> {
+                        TicketResponse latestSnapshot = firstSnapshot;
+                        if (globalBroadcastCounter.get() != broadcastEpochBeforeRead) {
+                            try {
+                                latestSnapshot = ticketQueryService.getTicketDetails(resolvedTicketId);
+                            } catch (Exception ignored) {
+                                // Fall back to already fetched snapshot
+                            }
+                        }
+                        return toEvent("INITIAL_SNAPSHOT", reason != null ? reason.name() : null, latestSnapshot);
+                    },
+                    registered -> queueSubscribers.compute(queueKey, (k, existingChannel) -> {
+                        ConcurrentHashMap<String, Set<SseEmitter>> channel =
+                                existingChannel != null ? existingChannel : new ConcurrentHashMap<>();
+                        channel.compute(resolvedTicketId, (tk, existingSet) -> {
+                            Set<SseEmitter> set = existingSet != null ? existingSet : ConcurrentHashMap.newKeySet();
+                            set.add(registered);
+                            return set;
+                        });
+                        return channel;
+                    }),
+                    cleanup
+            );
+        } catch (RuntimeException ex) {
+            cleanup.run();
+            throw ex;
         }
         return emitter;
     }
 
+    private void releaseTicketSlotOnly(SseEmitter emitter) {
+        Runnable slotRelease = slotCleanups.remove(emitter);
+        if (slotRelease != null) {
+            slotRelease.run();
+        }
+    }
+
     private void removeTicketEmitter(String tenantKey, String queueKey, String ticketId, SseEmitter emitter) {
-        boolean[] removed = {false};
         queueSubscribers.computeIfPresent(queueKey, (k, channel) -> {
             channel.computeIfPresent(ticketId, (tk, set) -> {
-                removed[0] = set.remove(emitter);
+                set.remove(emitter);
                 return set.isEmpty() ? null : set;
             });
             return channel.isEmpty() ? null : channel;
         });
         lastDeliveredSeq.remove(emitter);
-        if (removed[0] && connectionLimiter != null) {
-            connectionLimiter.releaseTenantSlot(tenantKey);
+
+        if (!hasActiveSubscribers(queueKey, ticketId)) {
+            refreshTicketObservationIfPresent(queueKey, ticketId);
         }
+        releaseTicketSlotOnly(emitter);
     }
 
     @Override
@@ -179,8 +290,9 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         globalBroadcastCounter.incrementAndGet();
         String tenantKey = normalizeTenant(tenantCode);
         String queueKey = buildQueueKey(tenantKey, serviceId, workDate);
-        ConcurrentHashMap<String, Set<SseEmitter>> channel = queueSubscribers.get(queueKey);
-        if (channel == null || channel.isEmpty()) {
+
+        Set<String> targetTicketIds = collectTargetTicketIds(queueKey);
+        if (targetTicketIds.isEmpty()) {
             return;
         }
 
@@ -190,37 +302,36 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                 TenantContextHolder.setTenantCode(tenantCode);
             }
 
-            Set<String> subscribedTicketIds = new HashSet<>(channel.keySet());
-            if (subscribedTicketIds.isEmpty()) {
-                return;
-            }
-
-            // Bounded O(1) batch query for all subscribed tickets in this service queue
+            // Bounded O(1) batch query for all active/observed tickets in this service queue
             Map<String, TicketResponse> snapshots = ticketQueryService.getTicketDetailsBatch(
-                    serviceId, workDate, subscribedTicketIds
+                    serviceId, workDate, targetTicketIds
             );
             if (snapshots == null || snapshots.isEmpty()) {
                 return;
             }
 
-            for (Map.Entry<String, Set<SseEmitter>> entry : channel.entrySet()) {
-                String ticketId = entry.getKey();
-                Set<SseEmitter> emitters = entry.getValue();
-                if (emitters == null || emitters.isEmpty()) {
-                    continue;
-                }
+            ConcurrentHashMap<String, Set<SseEmitter>> channel = queueSubscribers.get(queueKey);
+            for (String ticketId : targetTicketIds) {
                 TicketResponse updated = snapshots.get(ticketId);
                 if (updated == null) {
                     continue;
                 }
-                TicketQueueEventResponse payload = toEvent(eventType, updated);
+                TicketQueueEventResponse payload = toEvent(eventType, null, updated);
                 BufferedEvent<TicketQueueEventResponse> recorded =
-                        replayBuffer.record(buildTicketChannelKey(queueKey, ticketId), payload);
+                        replayBuffer.record(buildTicketChannelKey(queueKey, ticketId), eventType, payload);
 
-                for (SseEmitter emitter : emitters) {
-                    if (!sendLiveEventIfNewer(emitter, recorded)) {
-                        removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
+                Set<SseEmitter> emitters = channel != null ? channel.get(ticketId) : null;
+                if (emitters != null && !emitters.isEmpty()) {
+                    for (SseEmitter emitter : emitters) {
+                        if (!sendLiveEventIfNewer(emitter, recorded)) {
+                            removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
+                        }
                     }
+                }
+
+                if (isTerminalStatus(updated.getStatus())) {
+                    unobserveTicket(queueKey, ticketId);
+                    completeAndClearTicketEmitters(tenantKey, queueKey, ticketId);
                 }
             }
         } catch (Exception ex) {
@@ -239,23 +350,34 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
     }
 
-    private boolean sendLiveEventIfNewer(SseEmitter emitter, BufferedEvent<TicketQueueEventResponse> event) {
-        synchronized (emitter) {
-            AtomicLong tracker = lastDeliveredSeq.get(emitter);
-            if (tracker != null && tracker.get() >= event.sequence()) {
-                return true;
-            }
-            boolean ok = sendEvent(emitter, event.payload(), event.eventId(), false);
-            if (ok && tracker != null) {
-                tracker.set(event.sequence());
-            }
-            return ok;
+    private void completeAndClearTicketEmitters(String tenantKey, String queueKey, String ticketId) {
+        ConcurrentHashMap<String, Set<SseEmitter>> channel = queueSubscribers.get(queueKey);
+        if (channel == null) {
+            return;
         }
+        Set<SseEmitter> emitters = channel.get(ticketId);
+        if (emitters == null || emitters.isEmpty()) {
+            return;
+        }
+        for (SseEmitter emitter : Set.copyOf(emitters)) {
+            safeCompleteEmitter(emitter, null);
+            removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
+        }
+    }
+
+    private boolean sendLiveEventIfNewer(SseEmitter emitter, BufferedEvent<TicketQueueEventResponse> event) {
+        String eventName = event.eventName() != null ? event.eventName()
+                : (event.payload() != null ? event.payload().getEventType() : "queue-progress");
+        return SseSubscriptionHelper.deliverLiveIfNewer(emitter, lastDeliveredSeq, eventName, event);
     }
 
     @Override
     public int sendHeartbeats() {
-        int sent = 0;
+        replayBuffer.sweepExpiredChannels();
+        sweepExpiredTicketObservations();
+
+        List<Runnable> heartbeatTasks = new ArrayList<>();
+        AtomicInteger sent = new AtomicInteger(0);
         for (Map.Entry<String, ConcurrentHashMap<String, Set<SseEmitter>>> queueEntry : queueSubscribers.entrySet()) {
             String queueKey = queueEntry.getKey();
             String tenantKey = extractTenantFromQueueKey(queueKey);
@@ -270,15 +392,23 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                     continue;
                 }
                 for (SseEmitter emitter : emitters) {
-                    if (sendHeartbeat(emitter, ticketId)) {
-                        sent++;
-                    } else {
-                        removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
-                    }
+                    heartbeatTasks.add(() -> {
+                        if (sendHeartbeat(emitter, ticketId)) {
+                            sent.incrementAndGet();
+                        } else {
+                            removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
+                        }
+                    });
                 }
             }
         }
-        return sent;
+
+        if (heartbeatExecutor != null && !heartbeatTasks.isEmpty()) {
+            heartbeatExecutor.sendAll(heartbeatTasks);
+        } else {
+            heartbeatTasks.forEach(Runnable::run);
+        }
+        return sent.get();
     }
 
     private boolean sendHeartbeat(SseEmitter emitter, String ticketId) {
@@ -290,7 +420,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         } catch (Exception ex) {
             LogContract.debug(log, LogDomain.TICKET, "ticket_sse_heartbeat_evict")
                     .outcome(LogOutcome.DEGRADED)
-                    .entity("ticket", ticketId)
+                    .entity("ticket", maskSensitiveId(ticketId))
                     .cause(ex)
                     .emit();
             safeCompleteEmitter(emitter, ex);
@@ -298,28 +428,81 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
     }
 
-    private boolean sendEvent(SseEmitter emitter, TicketQueueEventResponse payload, String eventId, boolean includeReconnectHint) {
-        try {
-            SseEmitter.SseEventBuilder eventBuilder = SseEmitter.event()
-                    .id(eventId)
-                    .name("queue-progress")
-                    .data(payload);
-            if (includeReconnectHint) {
-                eventBuilder.reconnectTime(SSE_RECONNECT_TIME_MS);
+    private Set<String> collectTargetTicketIds(String queueKey) {
+        Set<String> ids = new HashSet<>();
+        ConcurrentHashMap<String, Set<SseEmitter>> channel = queueSubscribers.get(queueKey);
+        if (channel != null) {
+            for (Map.Entry<String, Set<SseEmitter>> entry : channel.entrySet()) {
+                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    ids.add(entry.getKey());
+                }
             }
-            synchronized (emitter) {
-                emitter.send(eventBuilder);
+        }
+        ConcurrentHashMap<String, Instant> observed = observedTickets.get(queueKey);
+        if (observed != null) {
+            Instant now = Instant.now(clock);
+            for (Map.Entry<String, Instant> entry : observed.entrySet()) {
+                if (!now.isAfter(entry.getValue())) {
+                    ids.add(entry.getKey());
+                } else {
+                    observed.remove(entry.getKey(), entry.getValue());
+                }
             }
-            return true;
-        } catch (Exception ex) {
-            LogContract.warn(log, LogDomain.TICKET, "sse_push")
-                    .outcome(LogOutcome.DEGRADED)
-                    .entity("ticket", payload.getTicketCode())
-                    .cause(ex)
-                    .emit();
-            safeCompleteEmitter(emitter, ex);
+            if (observed.isEmpty()) {
+                observedTickets.remove(queueKey, observed);
+            }
+        }
+        return ids;
+    }
+
+    private boolean hasActiveSubscribers(String queueKey, String ticketId) {
+        ConcurrentHashMap<String, Set<SseEmitter>> channel = queueSubscribers.get(queueKey);
+        if (channel == null) {
             return false;
         }
+        Set<SseEmitter> emitters = channel.get(ticketId);
+        return emitters != null && !emitters.isEmpty();
+    }
+
+    private void markTicketObserved(String queueKey, String ticketId) {
+        Instant expiresAt = Instant.now(clock).plus(replayRetention);
+        observedTickets.computeIfAbsent(queueKey, k -> new ConcurrentHashMap<>())
+                .put(ticketId, expiresAt);
+    }
+
+    private void refreshTicketObservationIfPresent(String queueKey, String ticketId) {
+        ConcurrentHashMap<String, Instant> observed = observedTickets.get(queueKey);
+        if (observed != null && observed.containsKey(ticketId)) {
+            observed.put(ticketId, Instant.now(clock).plus(replayRetention));
+        }
+    }
+
+    private void unobserveTicket(String queueKey, String ticketId) {
+        ConcurrentHashMap<String, Instant> observed = observedTickets.get(queueKey);
+        if (observed != null) {
+            observed.remove(ticketId);
+            if (observed.isEmpty()) {
+                observedTickets.remove(queueKey, observed);
+            }
+        }
+    }
+
+    private void sweepExpiredTicketObservations() {
+        Instant now = Instant.now(clock);
+        observedTickets.forEach((queueKey, tickets) -> {
+            tickets.forEach((ticketId, expiresAt) -> {
+                if (!hasActiveSubscribers(queueKey, ticketId) && now.isAfter(expiresAt)) {
+                    tickets.remove(ticketId, expiresAt);
+                }
+            });
+            if (tickets.isEmpty()) {
+                observedTickets.remove(queueKey, tickets);
+            }
+        });
+    }
+
+    private boolean isTerminalStatus(TicketStatus status) {
+        return status == TicketStatus.COMPLETED || status == TicketStatus.NO_SHOW;
     }
 
     private void safeCompleteEmitter(SseEmitter emitter, Exception cause) {
@@ -334,13 +517,15 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
     }
 
-    private TicketQueueEventResponse toEvent(String eventType, TicketResponse snapshot) {
+    private TicketQueueEventResponse toEvent(String eventType, String reason, TicketResponse snapshot) {
         boolean isCalling = TicketStatus.CALLING.equals(snapshot.getStatus());
         boolean isApproaching = !isCalling && Boolean.TRUE.equals(snapshot.getApproachingTurnAlert());
         String highlightColor = isCalling ? "#EF4444" : (isApproaching ? "#F97316" : null);
+        // Staff names are internal PII and must never leak into public SSE frames; only the
+        // operator-configured counter label (e.g. "Desk 3") is safe for public display.
         String counterDesk = snapshot.getCounterLabel() != null && !snapshot.getCounterLabel().isBlank()
                 ? snapshot.getCounterLabel()
-                : snapshot.getCounterStaffName();
+                : null;
         String alertMessage = null;
         if (isCalling) {
             alertMessage = "Số thứ tự [" + snapshot.getTicketCode() + "] xin mời đến "
@@ -352,7 +537,9 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
 
         return TicketQueueEventResponse.builder()
                 .eventType(eventType)
-                .ticketId(snapshot.getId())
+                .reason(reason)
+                // Internal DB ticket id, feedback token and token expiry are intentionally omitted
+                // from the public SSE contract (privacy: no internal IDs or one-time secrets).
                 .ticketCode(snapshot.getTicketCode())
                 .status(snapshot.getStatus())
                 .currentServingNumber(snapshot.getCurrentServingNumber())
@@ -365,14 +552,12 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                 .highlightColor(highlightColor)
                 .counterLabel(counterDesk)
                 .alertMessage(alertMessage)
-                .feedbackToken(snapshot.getFeedbackToken())
-                .feedbackExpiresAt(snapshot.getFeedbackExpiresAt())
-                .timestamp(LocalDateTime.now())
+                .timestamp(LocalDateTime.now(clock))
                 .build();
     }
 
     protected SseEmitter createEmitter() {
-        return new SseEmitter(SSE_TIMEOUT_MS);
+        return SseResponseHeadersInterceptor.newEmitter(SSE_TIMEOUT_MS);
     }
 
     private String normalizeTenant(String tenantCode) {
@@ -393,5 +578,20 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
         int sep = queueKey.indexOf(':');
         return sep >= 0 ? queueKey.substring(0, sep) : queueKey;
+    }
+
+    /**
+     * Redacts a ticket id/code before it reaches application logs, keeping only the last two
+     * characters so operators can correlate events without leaking a full identifier.
+     */
+    static String maskSensitiveId(String value) {
+        if (value == null || value.isBlank()) {
+            return "***";
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() <= 2) {
+            return "***";
+        }
+        return "***" + trimmed.substring(trimmed.length() - 2);
     }
 }

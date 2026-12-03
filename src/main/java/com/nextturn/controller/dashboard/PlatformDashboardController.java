@@ -1,13 +1,16 @@
 package com.nextturn.controller.dashboard;
 
 import com.nextturn.constant.DashboardEndpointConstant;
+import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
+import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
 import com.nextturn.dto.dashboard.DashboardStreamTokenResponse;
 import com.nextturn.dto.dashboard.PlatformDashboardOverviewResponse;
 import com.nextturn.dto.dashboard.TenantQuotaMonitoringResponse;
 import com.nextturn.enums.QuotaMonitorFilter;
 import com.nextturn.infrastructure.security.annotation.CurrentUser;
 import com.nextturn.infrastructure.security.annotation.RequireSuperAdmin;
+import com.nextturn.infrastructure.security.filter.StreamSessionCookie;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.service.dashboard.DashboardSseBroadcaster;
 import com.nextturn.service.dashboard.DashboardStreamTokenService;
@@ -16,12 +19,17 @@ import com.nextturn.service.dashboard.PlatformDashboardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -37,7 +45,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RequireSuperAdmin
 @Tag(name = "Central Platform Monitoring", description = "Superadmin platform overview metrics, real-time SSE stream, and tenant quota alerts (REQ-DASHBOARD-05, REQ-DASHBOARD-06)")
 @SecurityRequirement(name = "bearerAuth")
-public class PlatformDashboardController {
+public class PlatformDashboardController extends BaseController {
 
     private final PlatformDashboardService platformDashboardService;
     private final DashboardSseBroadcaster sseBroadcaster;
@@ -73,13 +81,16 @@ public class PlatformDashboardController {
     )
     public ResponseEntity<BaseResponse<DashboardStreamTokenResponse>> createPlatformOverviewStreamToken(
             @CurrentUser AuthenticatedUser currentUser,
-            Authentication authentication
+            Authentication authentication,
+            HttpServletRequest request
     ) {
+        acquireStreamBootstrapRateLimit(request, extractUserId(currentUser));
         DashboardStreamTokenResponse response = streamTokenService.issueToken(
                 currentUser,
                 authentication != null ? authentication.getAuthorities() : null,
                 StreamScope.PLATFORM_DASHBOARD,
-                null
+                null,
+                request.getHeader(org.springframework.http.HttpHeaders.ORIGIN)
         );
         return ResponseEntity.ok(BaseResponse.ok("Cấp token kết nối SSE toàn nền tảng thành công", response));
     }
@@ -90,16 +101,56 @@ public class PlatformDashboardController {
             description = "Supports either Authorization: Bearer <jwt> header or a short-lived single-use ?streamToken=... minted via POST /api/v1/central/dashboard/overview/stream-token."
     )
     public SseEmitter streamPlatformOverview(
-            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId
+            @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId,
+            @CurrentUser AuthenticatedUser currentUser,
+            HttpServletRequest request
     ) {
+        acquireStreamRateLimit(request, extractUserId(currentUser));
         if (sseBroadcaster == null) {
             SseEmitter emitter = new SseEmitter(0L);
             emitter.complete();
             return emitter;
         }
-        return (lastEventId != null && !lastEventId.isBlank())
-                ? sseBroadcaster.subscribePlatformOverview(lastEventId)
+        String effectiveCursor = com.nextturn.infrastructure.sse.SseSubscriptionHelper
+                .resolveCursor(headerLastEventId, queryLastEventId);
+        return effectiveCursor != null
+                ? sseBroadcaster.subscribePlatformOverview(effectiveCursor)
                 : sseBroadcaster.subscribePlatformOverview();
+    }
+
+    @PostMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
+    @Operation(
+            summary = "Tạo phiên kết nối SSE giám sát toàn nền tảng bằng cookie HttpOnly",
+            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the platform stream without an Authorization header. Responds 204 No Content with Cache-Control: no-store."
+    )
+    public ResponseEntity<Void> createPlatformOverviewStreamSession(
+            @Valid @RequestBody(required = false) DashboardStreamSessionRequest body,
+            @CurrentUser AuthenticatedUser currentUser,
+            Authentication authentication,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        return issueStreamSession(
+                StreamSessionCookie.PLATFORM,
+                currentUser,
+                authentication,
+                body,
+                request,
+                response
+        );
+    }
+
+    @DeleteMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
+    @Operation(
+            summary = "Thu hồi phiên kết nối SSE toàn nền tảng và xóa cookie",
+            description = "Revokes the nt_stream_session session bound to the caller and clears the cookie (Max-Age=0)."
+    )
+    public ResponseEntity<Void> revokePlatformOverviewStreamSession(
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        return revokeStreamSession(StreamSessionCookie.PLATFORM, request, response);
     }
 
     @GetMapping(DashboardEndpointConstant.QUOTAS)

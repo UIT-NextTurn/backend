@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 public class LobbyEventResponse {
 
     private String eventType;
+    private String reason;
     private QueueTicketSummaryResponse ticket;
     private LobbyDisplayResponse display;
     private String announcementMessage;

@@ -102,5 +102,29 @@ class TenantDatabaseProvisioningServiceTest {
         TenantDatabaseProvisioningService serviceWithoutDs = new TenantDatabaseProvisioningServiceImpl(null, null);
         assertThat(serviceWithoutDs.tenantDatabaseExists("bv-tam-duc")).isFalse();
     }
+
+    @Test
+    @DisplayName("migrateTenantSchema: skips cleanly when schema does not exist or dataSource is null")
+    void migrateTenantSchema_skipsMissingSchema() throws SQLException {
+        when(masterDataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        service.migrateTenantSchema("shop-b");
+        verify(preparedStatement).setString(1, "tenant_shop-b");
+
+        TenantDatabaseProvisioningService serviceWithoutDs = new TenantDatabaseProvisioningServiceImpl(null, null);
+        serviceWithoutDs.migrateTenantSchema("shop-b");
+    }
+
+    @Test
+    @DisplayName("migrateTenantSchema: rejects invalid tenantCode format")
+    void migrateTenantSchema_invalidTenantCode() {
+        assertThatThrownBy(() -> service.migrateTenantSchema("?"))
+                .isInstanceOf(TenantException.class)
+                .extracting(ex -> ((TenantException) ex).getCode())
+                .isEqualTo(TenantErrorCode.TENANT_SLUG_INVALID.code());
+    }
 }
 

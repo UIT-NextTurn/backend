@@ -35,7 +35,8 @@ public enum AuthErrorCode implements BaseErrorCode {
     WIDGET_KEY_INVALID("AUTH_019", "Invalid or unrecognized widget integration key", HttpStatus.UNAUTHORIZED),
     UNAUTHORIZED_ORIGIN_DOMAIN("AUTH_020", "Website domain is not authorized to embed the widget for this facility", HttpStatus.FORBIDDEN),
     WIDGET_SIGNATURE_INVALID("AUTH_021", "Chữ ký bảo mật không hợp lệ hoặc dữ liệu đã bị sửa đổi. Vui lòng xác thực bằng mã OTP.", HttpStatus.UNAUTHORIZED),
-    WIDGET_SIGNATURE_EXPIRED("AUTH_022", "Phiên làm việc đã hết hạn. Vui lòng tải lại trang hoặc xác thực bằng mã OTP.", HttpStatus.UNAUTHORIZED);
+    WIDGET_SIGNATURE_EXPIRED("AUTH_022", "Phiên làm việc đã hết hạn. Vui lòng tải lại trang hoặc xác thực bằng mã OTP.", HttpStatus.UNAUTHORIZED),
+    SESSION_REVOKED("AUTH_023", "Dashboard stream session has been revoked", HttpStatus.UNAUTHORIZED);
 
     private final String code;
     private final String message;

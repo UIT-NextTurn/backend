@@ -2,6 +2,7 @@ package com.nextturn.infrastructure.security.keycloak;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nextturn.constant.DashboardRouteConstant;
 import com.nextturn.constant.KeycloakClaimConstant;
 import com.nextturn.constant.OAuth2Constant;
@@ -21,6 +22,7 @@ import com.nextturn.exception.system.SystemException;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,11 +30,13 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -52,9 +56,15 @@ public class KeycloakTokenService {
 
     private static final Logger log = LoggerFactory.getLogger(KeycloakTokenService.class);
 
+    /** Keycloak user attribute/claim linking a customer to {@code central__users.id}. */
+    private static final String CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE = "central_user_id";
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final KeycloakProperties properties;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private DashboardStreamSessionService streamSessionService;
 
     @Autowired
     public KeycloakTokenService(
@@ -62,13 +72,50 @@ public class KeycloakTokenService {
             RestClient.Builder restClientBuilder,
             ObjectMapper objectMapper
     ) {
+        this(properties,
+                (restClientBuilder != null ? restClientBuilder : RestClient.builder()).build(),
+                objectMapper);
+    }
+
+    /**
+     * Package-private constructor allowing tests to inject a pre-built {@link RestClient}
+     * (e.g. bound to {@code MockRestServiceServer}) so per-user token orchestration can be
+     * exercised offline without contacting a live Keycloak instance.
+     */
+    KeycloakTokenService(KeycloakProperties properties, RestClient restClient, ObjectMapper objectMapper) {
         this.properties = properties;
-        this.restClient = (restClientBuilder != null ? restClientBuilder : RestClient.builder()).build();
+        this.restClient = restClient != null ? restClient : RestClient.builder().build();
         this.objectMapper = objectMapper;
     }
 
     public KeycloakTokenService(KeycloakProperties properties, ObjectMapper objectMapper) {
         this(properties, RestClient.builder(), objectMapper);
+    }
+
+    /**
+     * Optional dashboard stream session registry so user suspension/deletion also evicts browser SSE connections.
+     */
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
+    }
+
+    /**
+     * Tombstones every Dashboard SSE session bound to the given user, tolerating registry failures so the
+     * Keycloak SSO logout still proceeds.
+     */
+    private void revokeDashboardStreamSessions(String userId) {
+        if (streamSessionService == null) {
+            return;
+        }
+        try {
+            streamSessionService.revokeAllForUser(userId);
+        } catch (RuntimeException ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "sse_stream_user_revoked_on_logout")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+        }
     }
 
     /**
@@ -347,15 +394,28 @@ public class KeycloakTokenService {
     }
 
     /**
-     * Synchronizes customer identity with Keycloak realm via Admin REST API.
-     * Enforces Keycloak account status (rejects disabled/locked users with USER_BLOCKED)
-     * and auto-provisions the user in Keycloak if not already present.
+     * Backwards-compatible overload that synchronizes a customer without a central user link.
      *
      * @param email    customer email address
      * @param fullName customer full name
      * @return Keycloak internal user ID, or null if running in offline/mock environment
      */
     public String syncCustomerIdentity(String email, String fullName) {
+        return syncCustomerIdentity(email, fullName, null);
+    }
+
+    /**
+     * Synchronizes customer identity with Keycloak realm via Admin REST API.
+     * Enforces Keycloak account status (rejects disabled/locked users with USER_BLOCKED),
+     * keeps {@code central_user_id} aligned with {@code central__users.id}, ensures the account
+     * is verified with no pending required actions, and auto-provisions the user when absent.
+     *
+     * @param email         customer email address
+     * @param fullName      customer full name
+     * @param centralUserId the user's primary key in {@code central__users}, or null
+     * @return Keycloak internal user ID, or null if running in offline/mock environment
+     */
+    public String syncCustomerIdentity(String email, String fullName, String centralUserId) {
         String adminToken = getServiceAccountToken();
         if (adminToken == null || adminToken.startsWith("mock-")) {
             LogContract.debug(log, LogDomain.AUTH, "keycloak_admin_token_unavailable")
@@ -365,47 +425,63 @@ public class KeycloakTokenService {
             return null;
         }
 
+        if (email == null || email.isBlank()) {
+            return null;
+        }
+
         String adminUsersUrl = properties.adminUsersEndpoint();
         String normalizedEmail = email.trim().toLowerCase();
+        boolean hasCentralUserId = centralUserId != null && !centralUserId.isBlank();
 
         try {
-            // 1. Search Keycloak for user by exact email match
-            String searchUrl = adminUsersUrl + "?email=" + normalizedEmail + "&exact=true";
-            String searchResponse = restClient.get()
-                    .uri(searchUrl)
-                    .header("Authorization", "Bearer " + adminToken)
-                    .retrieve()
-                    .body(String.class);
+            JsonNode existingUser = findKeycloakUser(adminToken, normalizedEmail);
 
-            if (searchResponse != null && !searchResponse.isBlank()) {
-                JsonNode usersList = objectMapper.readTree(searchResponse);
-                if (usersList.isArray() && !usersList.isEmpty()) {
-                    JsonNode existingUser = usersList.get(0);
-                    boolean enabled = existingUser.path(OAuth2Constant.FIELD_ENABLED).asBoolean(true);
-                    if (!enabled) {
-                        LogContract.warn(log, LogDomain.AUTH, "customer_blocked_keycloak")
-                                .outcome(LogOutcome.REJECTED)
-                                .email(normalizedEmail)
-                                .emit();
-                        throw new AuthException(AuthErrorCode.USER_BLOCKED, "Customer account is disabled in Keycloak");
-                    }
-                    String keycloakId = existingUser.path(OAuth2Constant.FIELD_ID).asText(null);
-                    LogContract.info(log, LogDomain.AUTH, "customer_keycloak_recognized")
-                            .outcome(LogOutcome.SUCCESS)
-                            .entity("user", keycloakId)
+            if (existingUser != null) {
+                boolean enabled = existingUser.path(OAuth2Constant.FIELD_ENABLED).asBoolean(true);
+                if (!enabled) {
+                    LogContract.warn(log, LogDomain.AUTH, "customer_blocked_keycloak")
+                            .outcome(LogOutcome.REJECTED)
                             .email(normalizedEmail)
                             .emit();
-                    return keycloakId;
+                    throw new AuthException(AuthErrorCode.USER_BLOCKED, "Customer account is disabled in Keycloak");
                 }
+
+                String keycloakId = existingUser.path(OAuth2Constant.FIELD_ID).asText(null);
+                if (keycloakId == null || keycloakId.isBlank()) {
+                    return null;
+                }
+
+                if (needsCustomerUpdate(existingUser, hasCentralUserId, centralUserId)) {
+                    JsonNode fullUser = getKeycloakUser(adminToken, keycloakId);
+                    JsonNode base = fullUser != null ? fullUser : existingUser;
+                    updateCustomerUser(adminToken, keycloakId, base, normalizedEmail, fullName, centralUserId);
+                }
+
+                assignClientRoleToUser(adminToken, keycloakId, UserRole.END_USER_VALUE);
+
+                LogContract.info(log, LogDomain.AUTH, "customer_keycloak_recognized")
+                        .outcome(LogOutcome.SUCCESS)
+                        .entity("user", keycloakId)
+                        .email(normalizedEmail)
+                        .emit();
+                return keycloakId;
             }
 
-            // 2. Auto-provision customer in Keycloak if absent
+            // Auto-provision customer in Keycloak if absent
             var userPayload = objectMapper.createObjectNode();
             userPayload.put(OAuth2Constant.FIELD_USERNAME, normalizedEmail);
             userPayload.put(OAuth2Constant.FIELD_EMAIL, normalizedEmail);
-            userPayload.put(OAuth2Constant.FIELD_FIRST_NAME, fullName != null && !fullName.isBlank() ? fullName : "Customer");
+            applyFullName(userPayload, fullName);
             userPayload.put(OAuth2Constant.FIELD_ENABLED, true);
             userPayload.put(OAuth2Constant.FIELD_EMAIL_VERIFIED, true);
+            userPayload.set("requiredActions", objectMapper.createArrayNode());
+            if (hasCentralUserId) {
+                var attributes = objectMapper.createObjectNode();
+                var centralIdArray = objectMapper.createArrayNode();
+                centralIdArray.add(centralUserId);
+                attributes.set(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE, centralIdArray);
+                userPayload.set("attributes", attributes);
+            }
 
             var postResponse = restClient.post()
                     .uri(adminUsersUrl)
@@ -421,21 +497,27 @@ public class KeycloakTokenService {
                     .field("httpStatus", postResponse.getStatusCode())
                     .emit();
 
-            // 3. Retrieve generated Keycloak user ID
-            String verifySearchResponse = restClient.get()
-                    .uri(searchUrl)
-                    .header("Authorization", "Bearer " + adminToken)
-                    .retrieve()
-                    .body(String.class);
+            String keycloakId = extractIdFromLocation(postResponse.getHeaders().getLocation());
+            if (keycloakId == null) {
+                JsonNode createdUser = findKeycloakUser(adminToken, normalizedEmail);
+                keycloakId = createdUser != null ? createdUser.path(OAuth2Constant.FIELD_ID).asText(null) : null;
+            }
 
-            if (verifySearchResponse != null && !verifySearchResponse.isBlank()) {
-                JsonNode createdList = objectMapper.readTree(verifySearchResponse);
-                if (createdList.isArray() && !createdList.isEmpty()) {
-                    return createdList.get(0).path(OAuth2Constant.FIELD_ID).asText(null);
-                }
+            if (keycloakId != null && !keycloakId.isBlank()) {
+                assignClientRoleToUser(adminToken, keycloakId, UserRole.END_USER_VALUE);
+                return keycloakId;
             }
         } catch (AuthException ex) {
             throw ex;
+        } catch (RestClientResponseException ex) {
+            // Do not mask genuine Keycloak HTTP failures as "user not found".
+            LogContract.warn(log, LogDomain.AUTH, "customer_keycloak_sync")
+                    .outcome(LogOutcome.FAILED)
+                    .field("httpStatus", ex.getStatusCode())
+                    .email(normalizedEmail)
+                    .emit();
+            throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                    "Authentication provider rejected the customer identity synchronization");
         } catch (Exception ex) {
             LogContract.warn(log, LogDomain.AUTH, "customer_keycloak_sync_fallback")
                     .outcome(LogOutcome.DEGRADED)
@@ -444,6 +526,158 @@ public class KeycloakTokenService {
         }
 
         return null;
+    }
+
+    private JsonNode findKeycloakUser(String adminToken, String normalizedContact) {
+        String adminUsersUrl = properties.adminUsersEndpoint();
+        JsonNode byEmail = searchKeycloakUsers(adminToken, adminUsersUrl + "?email=" + normalizedContact + "&exact=true&briefRepresentation=false");
+        if (byEmail != null) {
+            return byEmail;
+        }
+        return searchKeycloakUsers(adminToken, adminUsersUrl + "?username=" + normalizedContact + "&exact=true&briefRepresentation=false");
+    }
+
+    private JsonNode searchKeycloakUsers(String adminToken, String searchUrl) {
+        try {
+            String response = restClient.get()
+                    .uri(searchUrl)
+                    .header("Authorization", "Bearer " + adminToken)
+                    .retrieve()
+                    .body(String.class);
+            if (response != null && !response.isBlank()) {
+                JsonNode usersList = objectMapper.readTree(response);
+                if (usersList.isArray() && !usersList.isEmpty()) {
+                    return usersList.get(0);
+                }
+            }
+        } catch (RestClientResponseException ex) {
+            // Surface real Keycloak HTTP errors; only transport/parse problems degrade quietly.
+            throw ex;
+        } catch (Exception ex) {
+            LogContract.debug(log, LogDomain.AUTH, "keycloak_customer_lookup")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+        }
+        return null;
+    }
+
+    private JsonNode getKeycloakUser(String adminToken, String keycloakUserId) {
+        try {
+            String response = restClient.get()
+                    .uri(properties.adminUsersEndpoint() + "/" + keycloakUserId)
+                    .header("Authorization", "Bearer " + adminToken)
+                    .retrieve()
+                    .body(String.class);
+            if (response != null && !response.isBlank()) {
+                return objectMapper.readTree(response);
+            }
+        } catch (RestClientResponseException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            LogContract.debug(log, LogDomain.AUTH, "keycloak_customer_fetch")
+                    .outcome(LogOutcome.DEGRADED)
+                    .entity("user", keycloakUserId)
+                    .cause(ex)
+                    .emit();
+        }
+        return null;
+    }
+
+    private boolean needsCustomerUpdate(JsonNode user, boolean hasCentralUserId, String centralUserId) {
+        if (!user.path(OAuth2Constant.FIELD_EMAIL_VERIFIED).asBoolean(false)) {
+            return true;
+        }
+        if (user.path("requiredActions").isArray() && !user.path("requiredActions").isEmpty()) {
+            return true;
+        }
+        if (hasCentralUserId) {
+            String current = user.path("attributes").path(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE).isArray()
+                    ? user.path("attributes").path(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE).path(0).asText(null)
+                    : null;
+            if (!centralUserId.equals(current)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void updateCustomerUser(
+            String adminToken,
+            String keycloakUserId,
+            JsonNode base,
+            String normalizedEmail,
+            String fullName,
+            String centralUserId
+    ) throws Exception {
+        ObjectNode userPayload = objectMapper.createObjectNode();
+        copyIfPresent(base, userPayload, OAuth2Constant.FIELD_USERNAME);
+        copyIfPresent(base, userPayload, OAuth2Constant.FIELD_EMAIL);
+        copyIfPresent(base, userPayload, OAuth2Constant.FIELD_FIRST_NAME);
+        copyIfPresent(base, userPayload, OAuth2Constant.FIELD_LAST_NAME);
+        userPayload.put(OAuth2Constant.FIELD_ENABLED,
+                !base.has(OAuth2Constant.FIELD_ENABLED) || base.path(OAuth2Constant.FIELD_ENABLED).asBoolean(true));
+        userPayload.put(OAuth2Constant.FIELD_EMAIL_VERIFIED, true);
+        userPayload.set("requiredActions", objectMapper.createArrayNode());
+        if (!userPayload.hasNonNull(OAuth2Constant.FIELD_USERNAME)
+                || userPayload.path(OAuth2Constant.FIELD_USERNAME).asText("").isBlank()) {
+            userPayload.put(OAuth2Constant.FIELD_USERNAME, normalizedEmail);
+        }
+        if (!userPayload.hasNonNull(OAuth2Constant.FIELD_EMAIL)
+                || userPayload.path(OAuth2Constant.FIELD_EMAIL).asText("").isBlank()) {
+            userPayload.put(OAuth2Constant.FIELD_EMAIL, normalizedEmail);
+        }
+        if (fullName != null && !fullName.isBlank()) {
+            applyFullName(userPayload, fullName);
+        }
+        JsonNode baseAttributes = base.path("attributes");
+        ObjectNode attributes = baseAttributes.isObject()
+                ? ((ObjectNode) baseAttributes).deepCopy()
+                : objectMapper.createObjectNode();
+        if (centralUserId != null && !centralUserId.isBlank()) {
+            var centralIdArray = objectMapper.createArrayNode();
+            centralIdArray.add(centralUserId);
+            attributes.set(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE, centralIdArray);
+        }
+        userPayload.set("attributes", attributes);
+
+        restClient.put()
+                .uri(properties.adminUsersEndpoint() + "/" + keycloakUserId)
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(objectMapper.writeValueAsString(userPayload))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    private void copyIfPresent(JsonNode source, ObjectNode target, String field) {
+        JsonNode value = source.get(field);
+        if (value != null && !value.isNull()) {
+            target.set(field, value.deepCopy());
+        }
+    }
+
+    private void applyFullName(ObjectNode userPayload, String fullName) {
+        String firstName = "Customer";
+        String lastName = "";
+        if (fullName != null && !fullName.isBlank()) {
+            String[] parts = fullName.trim().split("\\s+", 2);
+            firstName = parts[0];
+            lastName = parts.length > 1 ? parts[1] : "";
+        }
+        userPayload.put(OAuth2Constant.FIELD_FIRST_NAME, firstName);
+        userPayload.put(OAuth2Constant.FIELD_LAST_NAME, lastName);
+    }
+
+    private String extractIdFromLocation(URI location) {
+        if (location == null) {
+            return null;
+        }
+        String path = location.getPath();
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        return path.substring(path.lastIndexOf('/') + 1);
     }
 
     /**
@@ -455,45 +689,186 @@ public class KeycloakTokenService {
      * @return {@link AuthTokenResponse} with valid tokens
      */
     public AuthTokenResponse issueCustomerTokens(String email, String centralUserId) {
-        MultiValueMap<String, String> formData = new LinkedMultiValueMap<>();
-        formData.add(OAuth2Constant.PARAM_GRANT_TYPE, OAuth2Constant.GRANT_TYPE_CLIENT_CREDENTIALS);
-        formData.add(OAuth2Constant.PARAM_CLIENT_ID, properties.clientId());
-        if (properties.clientSecret() != null && !properties.clientSecret().isBlank()) {
-            formData.add(OAuth2Constant.PARAM_CLIENT_SECRET, properties.clientSecret());
+        if (email == null || email.isBlank()) {
+            throw new AuthException(AuthErrorCode.INVALID_CREDENTIALS, "Customer contact must not be blank");
         }
 
+        // 1. Admin credentials for user lookup and ephemeral password reset.
+        String adminToken = getServiceAccountToken();
+        if (adminToken == null || adminToken.startsWith("mock-")) {
+            LogContract.debug(log, LogDomain.AUTH, "customer_token_offline")
+                    .outcome(LogOutcome.DEGRADED)
+                    .email(email)
+                    .emit();
+            return offlineCustomerTokens(email, centralUserId);
+        }
+
+        String normalizedEmail = email.trim().toLowerCase();
+
         try {
-            String tokenUrl = properties.tokenEndpoint();
-            String responseBody = restClient.post()
-                    .uri(tokenUrl)
-                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                    .body(formData)
-                    .retrieve()
-                    .body(String.class);
-
-            if (responseBody != null && !responseBody.isBlank()) {
-                JsonNode tokenJson = objectMapper.readTree(responseBody);
-                String accessToken = tokenJson.path(OAuth2Constant.FIELD_ACCESS_TOKEN).asText(null);
-                String refreshToken = tokenJson.path(OAuth2Constant.FIELD_REFRESH_TOKEN).asText(null);
-                String idToken = tokenJson.path(OAuth2Constant.FIELD_ID_TOKEN).asText(null);
-                Long expiresIn = tokenJson.has(OAuth2Constant.FIELD_EXPIRES_IN) ? tokenJson.path(OAuth2Constant.FIELD_EXPIRES_IN).asLong() : 3600L;
-                // 30-day session identifier validity (30 * 24 * 3600 = 2592000s) as specified in REQ-AUTH-07
-                Long refreshExpiresIn = 2592000L;
-                String tokenType = tokenJson.path(OAuth2Constant.FIELD_TOKEN_TYPE).asText(OAuth2Constant.TOKEN_TYPE_BEARER);
-
-                if (accessToken != null && !accessToken.isBlank()) {
-                    return parseAndValidateCustomerToken(accessToken, refreshToken, idToken, expiresIn, refreshExpiresIn, tokenType, centralUserId, email);
-                }
+            // 2. Resolve (or sync) the customer's Keycloak user.
+            JsonNode user = findKeycloakUser(adminToken, normalizedEmail);
+            if (user == null) {
+                syncCustomerIdentity(normalizedEmail, null, centralUserId);
+                user = findKeycloakUser(adminToken, normalizedEmail);
             }
+            if (user == null) {
+                throw new AuthException(AuthErrorCode.INVALID_CREDENTIALS,
+                        "Customer identity could not be resolved in Keycloak");
+            }
+            if (!user.path(OAuth2Constant.FIELD_ENABLED).asBoolean(true)) {
+                LogContract.warn(log, LogDomain.AUTH, "customer_blocked_keycloak")
+                        .outcome(LogOutcome.REJECTED)
+                        .email(normalizedEmail)
+                        .emit();
+                throw new AuthException(AuthErrorCode.USER_BLOCKED, "Customer account is disabled in Keycloak");
+            }
+
+            String keycloakUserId = user.path(OAuth2Constant.FIELD_ID).asText(null);
+            String keycloakUsername = user.path(OAuth2Constant.FIELD_USERNAME).asText(null);
+            if (keycloakUsername == null || keycloakUsername.isBlank()) {
+                keycloakUsername = normalizedEmail;
+            }
+            if (keycloakUserId == null || keycloakUserId.isBlank()) {
+                throw new AuthException(AuthErrorCode.INVALID_CREDENTIALS,
+                        "Customer identity in Keycloak is missing its user identifier");
+            }
+
+            // 3. Set a fresh, cryptographically random ephemeral password for this login only.
+            String ephemeralPassword = generateEphemeralPassword();
+            resetUserPassword(adminToken, keycloakUserId, ephemeralPassword);
+
+            // 4. Direct Access Grant (grant_type=password) as the real customer user.
+            MultiValueMap<String, String> formData = new LinkedMultiValueMap<>();
+            formData.add(OAuth2Constant.PARAM_GRANT_TYPE, OAuth2Constant.GRANT_TYPE_PASSWORD);
+            formData.add(OAuth2Constant.PARAM_CLIENT_ID, properties.clientId());
+            if (properties.clientSecret() != null && !properties.clientSecret().isBlank()) {
+                formData.add(OAuth2Constant.PARAM_CLIENT_SECRET, properties.clientSecret());
+            }
+            formData.add("username", keycloakUsername);
+            formData.add("password", ephemeralPassword);
+            formData.add(OAuth2Constant.PARAM_SCOPE,
+                    OAuth2Constant.SCOPE_OPENID + " profile email");
+
+            String responseBody = requestCustomerToken(formData);
+
+            if (responseBody == null || responseBody.isBlank()) {
+                throw new AuthException(AuthErrorCode.INVALID_TOKEN, "Empty token response received from Keycloak");
+            }
+
+            JsonNode tokenJson = objectMapper.readTree(responseBody);
+            String accessToken = tokenJson.path(OAuth2Constant.FIELD_ACCESS_TOKEN).asText(null);
+            String refreshToken = tokenJson.path(OAuth2Constant.FIELD_REFRESH_TOKEN).asText(null);
+            String idToken = tokenJson.path(OAuth2Constant.FIELD_ID_TOKEN).asText(null);
+            Long expiresIn = tokenJson.has(OAuth2Constant.FIELD_EXPIRES_IN)
+                    ? tokenJson.path(OAuth2Constant.FIELD_EXPIRES_IN).asLong()
+                    : 3600L;
+            // 30-day session identifier validity (30 * 24 * 3600 = 2592000s) as specified in REQ-AUTH-07
+            Long refreshExpiresIn = 2592000L;
+            String tokenType = tokenJson.path(OAuth2Constant.FIELD_TOKEN_TYPE).asText(OAuth2Constant.TOKEN_TYPE_BEARER);
+
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new AuthException(AuthErrorCode.INVALID_TOKEN, "Access token missing in Keycloak response");
+            }
+
+            return parseAndValidateCustomerToken(
+                    accessToken, refreshToken, idToken, expiresIn, refreshExpiresIn, tokenType, centralUserId, normalizedEmail);
+        } catch (AuthException ex) {
+            throw ex;
+        } catch (RestClientResponseException ex) {
+            // Real Keycloak 4xx/5xx responses must surface as provider errors, never be masked by a mock session.
+            LogContract.warn(log, LogDomain.AUTH, "customer_token_request")
+                    .outcome(LogOutcome.REJECTED)
+                    .field("httpStatus", ex.getStatusCode())
+                    .email(normalizedEmail)
+                    .emit();
+            throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                    "Authentication provider rejected the customer token request");
+        } catch (ResourceAccessException ex) {
+            // Network/offline fallback only: Keycloak unreachable.
+            LogContract.warn(log, LogDomain.AUTH, "customer_token_fallback")
+                    .outcome(LogOutcome.DEGRADED)
+                    .email(normalizedEmail)
+                    .cause(ex)
+                    .emit();
+            return offlineCustomerTokens(email, centralUserId);
         } catch (Exception ex) {
             LogContract.warn(log, LogDomain.AUTH, "customer_token_fallback")
                     .outcome(LogOutcome.DEGRADED)
-                    .email(email)
+                    .email(normalizedEmail)
                     .cause(ex)
                     .emit();
+            return offlineCustomerTokens(email, centralUserId);
         }
+    }
 
-        // Safe fallback session for offline/development test environments (30 days session validity per REQ-AUTH-07)
+    /**
+     * Posts a password-grant form to Keycloak.
+     * <p>
+     * The spec-required scope is {@code openid profile email}. Some realms do not register the
+     * standard {@code profile}/{@code email} client scopes, in which case Keycloak answers
+     * {@code invalid_scope}. In that case only, retry with {@code openid} so customer login keeps
+     * working; every other 4xx/5xx still surfaces as a provider error.
+     */
+    private String requestCustomerToken(MultiValueMap<String, String> formData) {
+        try {
+            return postTokenForm(formData);
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 400 && isInvalidScopeError(ex.getResponseBodyAsString())) {
+                MultiValueMap<String, String> fallback = new LinkedMultiValueMap<>(formData);
+                fallback.set(OAuth2Constant.PARAM_SCOPE, OAuth2Constant.SCOPE_OPENID);
+                LogContract.debug(log, LogDomain.AUTH, "customer_token_scope_fallback")
+                        .outcome(LogOutcome.DEGRADED)
+                        .reason("Realm does not expose profile/email client scopes")
+                        .emit();
+                return postTokenForm(fallback);
+            }
+            throw ex;
+        }
+    }
+
+    private String postTokenForm(MultiValueMap<String, String> formData) {
+        return restClient.post()
+                .uri(properties.tokenEndpoint())
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(formData)
+                .retrieve()
+                .body(String.class);
+    }
+
+    /**
+     * Generates a 32-byte cryptographically random password, Base64URL-encoded without padding.
+     */
+    private String generateEphemeralPassword() {
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /**
+     * Resets a Keycloak user's password to the given non-temporary ephemeral value via the Admin API.
+     */
+    private void resetUserPassword(String adminToken, String keycloakUserId, String ephemeralPassword) throws Exception {
+        revokeDashboardStreamSessions(keycloakUserId);
+        var payload = objectMapper.createObjectNode();
+        payload.put("type", "password");
+        payload.put("value", ephemeralPassword);
+        payload.put("temporary", false);
+
+        restClient.put()
+                .uri(properties.adminUsersEndpoint() + "/" + keycloakUserId + "/reset-password")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(objectMapper.writeValueAsString(payload))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    /**
+     * Safe fallback session for offline/development environments where Keycloak is unreachable.
+     * 30-day session validity per REQ-AUTH-07.
+     */
+    private AuthTokenResponse offlineCustomerTokens(String email, String centralUserId) {
         return AuthTokenResponse.builder()
                 .accessToken("mock-keycloak-customer-access-token-" + email)
                 .refreshToken("mock-keycloak-customer-refresh-token-" + email)
@@ -511,8 +886,10 @@ public class KeycloakTokenService {
     }
 
     /**
-     * Decodes customer access token payload, extracts roles, verifies END_USER role,
-     * and constructs the customer AuthTokenResponse linked to the central user ID.
+     * Decodes a customer access token payload, verifies it is a genuine per-user token carrying
+     * the END_USER client/realm role, and constructs the customer {@link AuthTokenResponse}.
+     * The resolved user ID prefers the {@code central_user_id} claim so it always matches
+     * {@code central__users.id}.
      */
     public AuthTokenResponse parseAndValidateCustomerToken(
             String accessToken,
@@ -526,24 +903,62 @@ public class KeycloakTokenService {
     ) {
         try {
             String[] parts = accessToken.split("\\.");
-            String email = fallbackEmail;
-            String keycloakUserId = null;
-            List<String> roles = new ArrayList<>();
-
-            if (parts.length >= 2) {
-                byte[] decoded = Base64.getUrlDecoder().decode(parts[1]);
-                JsonNode payload = objectMapper.readTree(new String(decoded, StandardCharsets.UTF_8));
-                keycloakUserId = payload.path(OAuth2Constant.FIELD_SUB).asText(null);
-                if (payload.hasNonNull(OAuth2Constant.FIELD_EMAIL)) {
-                    email = payload.path(OAuth2Constant.FIELD_EMAIL).asText();
-                }
-                roles = extractRoles(payload);
+            if (parts.length < 2) {
+                throw new AuthException(AuthErrorCode.INVALID_TOKEN, "Malformed customer JWT structure");
             }
 
+            byte[] decoded = Base64.getUrlDecoder().decode(parts[1]);
+            JsonNode payload = objectMapper.readTree(new String(decoded, StandardCharsets.UTF_8));
+
+            String subject = payload.path(OAuth2Constant.FIELD_SUB).asText(null);
+
+            // Reject service-account tokens: these are not real customer identities.
+            if (subject == null || subject.isBlank() || subject.startsWith("service-account-")) {
+                LogContract.warn(log, LogDomain.SECURITY, "customer_token_not_user")
+                        .outcome(LogOutcome.REJECTED)
+                        .emit();
+                throw new AuthException(AuthErrorCode.INVALID_TOKEN,
+                        "Customer access token does not represent a per-user Keycloak identity");
+            }
+
+            List<String> roles = extractRoles(payload);
             if (!roles.contains(UserRole.END_USER_VALUE)) {
-                roles = new ArrayList<>(roles);
-                roles.add(UserRole.END_USER_VALUE);
+                LogContract.warn(log, LogDomain.SECURITY, "customer_token_role_missing")
+                        .outcome(LogOutcome.REJECTED)
+                        .entity("user", subject)
+                        .field("roles", roles)
+                        .emit();
+                throw new AuthException(AuthErrorCode.ROLE_NOT_PERMITTED,
+                        "Customer access token is missing the END_USER role");
             }
+
+            String centralUserIdClaim = payload.hasNonNull(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE)
+                    ? payload.path(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE).asText(null)
+                    : null;
+            // The token's central_user_id is the authoritative link. If it disagrees with the
+            // identity we just issued tokens for, reject rather than silently trusting either value.
+            if (centralUserIdClaim != null && !centralUserIdClaim.isBlank()
+                    && centralUserId != null && !centralUserId.isBlank()
+                    && !centralUserIdClaim.equals(centralUserId)) {
+                LogContract.warn(log, LogDomain.SECURITY, "customer_token_central_user_mismatch")
+                        .outcome(LogOutcome.REJECTED)
+                        .entity("user", subject)
+                        .emit();
+                throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                        "Customer token central_user_id does not match the authenticated customer");
+            }
+            String resolvedUserId;
+            if (centralUserIdClaim != null && !centralUserIdClaim.isBlank()) {
+                resolvedUserId = centralUserIdClaim;
+            } else if (centralUserId != null && !centralUserId.isBlank()) {
+                resolvedUserId = centralUserId;
+            } else {
+                resolvedUserId = subject;
+            }
+
+            String email = payload.hasNonNull(OAuth2Constant.FIELD_EMAIL)
+                    ? payload.path(OAuth2Constant.FIELD_EMAIL).asText()
+                    : fallbackEmail;
 
             return AuthTokenResponse.builder()
                     .accessToken(accessToken)
@@ -552,32 +967,21 @@ public class KeycloakTokenService {
                     .expiresIn(expiresIn)
                     .refreshExpiresIn(refreshExpiresIn)
                     .tokenType(tokenType != null ? tokenType : OAuth2Constant.TOKEN_TYPE_BEARER)
-                    .userId(centralUserId != null ? centralUserId : keycloakUserId)
+                    .userId(resolvedUserId)
                     .email(email != null ? email : fallbackEmail)
                     .roles(roles)
                     .primaryRole(UserRole.END_USER_VALUE)
                     .tenantCode(null)
                     .targetDashboardUrl(DashboardRouteConstant.CUSTOMER_DASHBOARD)
                     .build();
+        } catch (AuthException ex) {
+            throw ex;
         } catch (Exception ex) {
             LogContract.error(log, LogDomain.AUTH, "customer_token_parse")
                     .outcome(LogOutcome.FAILED)
                     .causeWithStack(ex)
                     .emit();
-            return AuthTokenResponse.builder()
-                    .accessToken(accessToken)
-                    .refreshToken(refreshToken)
-                    .idToken(idToken)
-                    .expiresIn(expiresIn)
-                    .refreshExpiresIn(refreshExpiresIn)
-                    .tokenType(tokenType != null ? tokenType : OAuth2Constant.TOKEN_TYPE_BEARER)
-                    .userId(centralUserId)
-                    .email(fallbackEmail)
-                    .roles(List.of(UserRole.END_USER_VALUE))
-                    .primaryRole(UserRole.END_USER_VALUE)
-                    .tenantCode(null)
-                    .targetDashboardUrl(DashboardRouteConstant.CUSTOMER_DASHBOARD)
-                    .build();
+            throw new AuthException(AuthErrorCode.INVALID_TOKEN, "Failed to decode customer JWT claims");
         }
     }
 
@@ -645,6 +1049,17 @@ public class KeycloakTokenService {
             }
         }
         return null;
+    }
+
+    private boolean isInvalidScopeError(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return false;
+        }
+        try {
+            return "invalid_scope".equals(objectMapper.readTree(responseBody).path("error").asText());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private String extractErrorDescription(String responseBody) {
@@ -1104,6 +1519,8 @@ public class KeycloakTokenService {
     }
 
     public void assignClientRoleToUser(String adminToken, String userId, String roleName) {
+        // A role change invalidates any Dashboard SSE credentials issued under the previous role.
+        revokeDashboardStreamSessions(userId);
         try {
             String clientUuid = resolveClientUuid(adminToken, properties.clientId());
             if (clientUuid == null) {
@@ -1297,8 +1714,14 @@ public class KeycloakTokenService {
      * @param keycloakUserId user UUID
      */
     public void logoutUserInKeycloak(String keycloakUserId) {
+        if (keycloakUserId == null || keycloakUserId.isBlank()) {
+            return;
+        }
+        // Evict browser Dashboard SSE connections before any Keycloak I/O, so the mock/offline path still revokes.
+        revokeDashboardStreamSessions(keycloakUserId);
+
         String adminToken = getServiceAccountToken();
-        if (adminToken == null || adminToken.startsWith("mock-") || keycloakUserId == null) {
+        if (adminToken == null || adminToken.startsWith("mock-")) {
             return;
         }
 
@@ -1360,6 +1783,10 @@ public class KeycloakTokenService {
     }
 
     public void updateUserStatusInKeycloak(String keycloakUserId, boolean enabled) {
+        // Revoke browser Dashboard SSE credentials before keycloak I/O so disabling always lands.
+        if (!enabled && keycloakUserId != null && !keycloakUserId.isBlank()) {
+            revokeDashboardStreamSessions(keycloakUserId);
+        }
         String adminToken = getServiceAccountToken();
         if (adminToken == null || adminToken.startsWith("mock-") || keycloakUserId == null) {
             return;
@@ -1393,6 +1820,10 @@ public class KeycloakTokenService {
     }
 
     public void deleteStaffUserInKeycloak(String orgId, String keycloakUserId) {
+        // A deleted user must lose every Dashboard SSE connection, even in mock/offline mode.
+        if (keycloakUserId != null && !keycloakUserId.isBlank()) {
+            revokeDashboardStreamSessions(keycloakUserId);
+        }
         String adminToken = getServiceAccountToken();
         if (adminToken == null || adminToken.startsWith("mock-") || keycloakUserId == null) {
             return;

@@ -14,8 +14,11 @@ import com.nextturn.exception.auth.AuthException;
 import com.nextturn.helper.KeycloakAuthHelper;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.security.keycloak.KeycloakTokenService;
+import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
+import com.nextturn.infrastructure.security.service.SecurityContextHelper;
 import com.nextturn.repository.auth.CentralTenantRepository;
 import com.nextturn.service.auth.TenantAuthService;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import com.nextturn.service.staff.TenantStaffService;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
@@ -55,6 +58,7 @@ public class TenantAuthServiceImpl implements TenantAuthService {
     private final KeycloakAuthHelper keycloakAuthHelper;
     private final KeycloakTokenService keycloakTokenService;
     private final TenantStaffService tenantStaffService;
+    private DashboardStreamSessionService streamSessionService;
 
     @Autowired
     public TenantAuthServiceImpl(
@@ -75,6 +79,14 @@ public class TenantAuthServiceImpl implements TenantAuthService {
             KeycloakTokenService keycloakTokenService
     ) {
         this(centralTenantRepository, keycloakAuthHelper, keycloakTokenService, null);
+    }
+
+    /**
+     * Optional dashboard stream session registry so logout also evicts browser SSE connections.
+     */
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
     }
 
     /**
@@ -247,10 +259,33 @@ public class TenantAuthServiceImpl implements TenantAuthService {
                 keycloakTokenService.logout(request.refreshToken());
             }
         }
+        revokeDashboardStreamSessions();
         SecurityContextHolder.clearContext();
         TenantContextHolder.clear();
         LogContract.info(log, LogDomain.AUTH, "tenant_logout")
                 .outcome(LogOutcome.SUCCESS)
                 .emit();
+    }
+
+    /**
+     * Tombstones every dashboard SSE session bound to the caller. Must run before the SecurityContext
+     * is cleared, because the subject is only available from the current authentication.
+     */
+    private void revokeDashboardStreamSessions() {
+        if (streamSessionService == null) {
+            return;
+        }
+        String userId = SecurityContextHelper.resolveCurrentUser().map(AuthenticatedUser::userId).orElse(null);
+        if (userId == null || userId.isBlank()) {
+            return;
+        }
+        try {
+            streamSessionService.revokeAllForUser(userId);
+        } catch (RuntimeException ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "sse_stream_user_revoked_on_logout")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+        }
     }
 }

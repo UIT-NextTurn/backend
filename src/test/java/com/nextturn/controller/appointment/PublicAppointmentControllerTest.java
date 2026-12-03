@@ -25,14 +25,20 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -65,6 +71,87 @@ class PublicAppointmentControllerTest {
 
     @MockitoBean
     private TenantAppointmentService appointmentService;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    private AppointmentResponse sampleCreatedAppointment() {
+        return AppointmentResponse.builder()
+                .id("apt-uuid-01")
+                .appointmentCode("APT-20261125-0001")
+                .tenantCode("clinic-alpha")
+                .serviceId("srv-1")
+                .slotId("slot-1")
+                .status(AppointmentStatus.CONFIRMED)
+                .build();
+    }
+
+    private CreateAppointmentRequest sampleCreateRequest() {
+        return CreateAppointmentRequest.builder()
+                .slotId("slot-1")
+                .holdingToken("hold-tok-123")
+                .customerName("Nguyễn Văn Khách")
+                .customerPhone("0901234567")
+                .customerEmail("khach@example.com")
+                .build();
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/public/appointments - valid Bearer JWT populates @CurrentUser and passes userId")
+    void shouldCreateAppointmentWithUserIdFromValidBearerToken() throws Exception {
+        Jwt jwt = Jwt.withTokenValue("valid-token")
+                .header("alg", "RS256")
+                .subject("user-123")
+                .claim("email", "user@example.com")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build();
+        when(jwtDecoder.decode("valid-token")).thenReturn(jwt);
+        when(appointmentService.createAppointment(any(CreateAppointmentRequest.class), eq("user-123")))
+                .thenReturn(sampleCreatedAppointment());
+
+        mockMvc.perform(post("/api/v1/public/appointments")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(sampleCreateRequest())))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value(201));
+
+        verify(appointmentService).createAppointment(any(CreateAppointmentRequest.class), eq("user-123"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/public/appointments - anonymous request passes null userId")
+    void shouldCreateAppointmentAnonymouslyWithNullUserId() throws Exception {
+        when(appointmentService.createAppointment(any(CreateAppointmentRequest.class), isNull()))
+                .thenReturn(sampleCreatedAppointment());
+
+        mockMvc.perform(post("/api/v1/public/appointments")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(sampleCreateRequest())))
+                .andExpect(status().isCreated());
+
+        verify(appointmentService).createAppointment(any(CreateAppointmentRequest.class), isNull());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/public/appointments - invalid/placeholder Bearer token falls through as anonymous")
+    void shouldCreateAppointmentWithInvalidTokenAsAnonymous() throws Exception {
+        when(jwtDecoder.decode("Token")).thenThrow(new JwtException("Invalid placeholder token"));
+        when(appointmentService.createAppointment(any(CreateAppointmentRequest.class), isNull()))
+                .thenReturn(sampleCreatedAppointment());
+
+        mockMvc.perform(post("/api/v1/public/appointments")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .header("Authorization", "Bearer Token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(sampleCreateRequest())))
+                .andExpect(status().isCreated());
+
+        verify(appointmentService).createAppointment(any(CreateAppointmentRequest.class), isNull());
+    }
 
     @Test
     @DisplayName("POST /api/v1/public/appointments - Should create appointment and return 201 Created (REQ-APT-03)")
