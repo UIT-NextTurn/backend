@@ -3,6 +3,7 @@ package com.nextturn.service.dashboard.impl;
 import com.nextturn.dto.dashboard.DashboardSseEventResponse;
 import com.nextturn.dto.dashboard.PlatformDashboardOverviewResponse;
 import com.nextturn.dto.dashboard.TenantDashboardOverviewResponse;
+import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -15,12 +16,17 @@ import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
 import com.nextturn.infrastructure.sse.TenantSseConnectionLimiter;
 import com.nextturn.service.dashboard.DashboardSseBroadcaster;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import com.nextturn.service.dashboard.PlatformDashboardService;
 import com.nextturn.service.dashboard.TenantDashboardService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -51,6 +57,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private static final long SSE_TIMEOUT_MS = 0L;
     private static final Duration DEFAULT_DASHBOARD_RETENTION = Duration.ofMinutes(5);
     private static final String PLATFORM_CHANNEL_KEY = "platform";
+    private static final String STREAM_SESSION_ID_CLAIM = "stream_session_id";
 
     private final ConcurrentHashMap<String, Set<SseEmitter>> tenantEmitters = new ConcurrentHashMap<>();
     private final Set<SseEmitter> platformEmitters = ConcurrentHashMap.newKeySet();
@@ -58,6 +65,8 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private final AtomicReference<Instant> observedPlatformUntil = new AtomicReference<>();
     private final ConcurrentHashMap<SseEmitter, AtomicLong> lastDeliveredSeq = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, Runnable> slotCleanups = new ConcurrentHashMap<>();
+    /** {@code (sessionId, userId)} captured from the handshake authentication, keyed by emitter. */
+    private final ConcurrentHashMap<SseEmitter, EmitterSessionBinding> emitterSessions = new ConcurrentHashMap<>();
 
     private final TenantDashboardService tenantDashboardService;
     private final PlatformDashboardService platformDashboardService;
@@ -69,6 +78,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private SseEventReplayBuffer<DashboardSseEventResponse> tenantReplayBuffer;
     private SseEventReplayBuffer<DashboardSseEventResponse> platformReplayBuffer;
     private SseHeartbeatExecutor heartbeatExecutor;
+    private DashboardStreamSessionService streamSessionService;
 
     @Autowired
     public DashboardSseBroadcasterImpl(
@@ -129,6 +139,14 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         this.heartbeatExecutor = heartbeatExecutor;
     }
 
+    /**
+     * Optional registry used to honour {@code SESSION_REVOKED} on open connections within one heartbeat tick.
+     */
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
+    }
+
     private void rebuildReplayBuffers() {
         this.tenantReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
         this.platformReplayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
@@ -158,6 +176,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         if (tenantDashboardService == null) {
             synchronized (emitter) {
                 lastDeliveredSeq.put(emitter, new AtomicLong(0L));
+                captureEmitterSession(emitter);
                 registerTenantEmitter(key, emitter);
             }
             return emitter;
@@ -213,6 +232,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         if (platformDashboardService == null) {
             synchronized (emitter) {
                 lastDeliveredSeq.put(emitter, new AtomicLong(0L));
+                captureEmitterSession(emitter);
                 platformEmitters.add(emitter);
             }
             return emitter;
@@ -234,7 +254,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                             .occurredAt(LocalDateTime.now(clock))
                             .platformOverview(platformDashboardService.getPlatformOverview(7))
                             .build(),
-                    platformEmitters::add,
+                    registered -> registerPlatformEmitter(registered),
                     cleanup
             );
         } catch (RuntimeException ex) {
@@ -378,6 +398,10 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
 
     private boolean sendHeartbeat(SseEmitter emitter, String scopeKey) {
         try {
+            EmitterSessionBinding binding = emitterSessions.get(emitter);
+            if (streamSessionService != null && binding != null && isBindingRevoked(binding)) {
+                return evictRevokedEmitter(emitter, scopeKey, binding);
+            }
             synchronized (emitter) {
                 emitter.send(SseEmitter.event().comment("heartbeat"));
             }
@@ -390,6 +414,89 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
                     .emit();
             safeCompleteEmitter(emitter);
             return false;
+        }
+    }
+
+    /**
+     * True when the dashboard stream session behind this emitter was explicitly revoked, or its user was
+     * revoked (logout, suspension). A merely expired identifier is not treated as an explicit revocation.
+     */
+    private boolean isBindingRevoked(EmitterSessionBinding binding) {
+        try {
+            return streamSessionService.isSessionRevoked(binding.sessionId(), binding.userId());
+        } catch (RuntimeException ex) {
+            // Fail open for one tick: revocation is re-evaluated on the next heartbeat.
+            LogContract.warn(log, LogDomain.SECURITY, "dashboard_sse_revocation_check")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+            return false;
+        }
+    }
+
+    /**
+     * Pushes a terminal {@code error}/{@code SESSION_REVOKED} frame so the browser stops reconnecting with
+     * the dead cookie, then completes the emitter and returns {@code false} so the registry releases its slot.
+     */
+    private boolean evictRevokedEmitter(SseEmitter emitter, String scopeKey, EmitterSessionBinding binding) {
+        synchronized (emitter) {
+            try {
+                emitter.send(SseEmitter.event()
+                        .name("error")
+                        .data(Map.of(
+                                "errorCode", AuthErrorCode.SESSION_REVOKED.code(),
+                                "reason", "SESSION_REVOKED"
+                        )));
+            } catch (Exception ex) {
+                LogContract.debug(log, LogDomain.DASHBOARD, "dashboard_sse_session_revoked_delivery")
+                        .outcome(LogOutcome.DEGRADED)
+                        .tenant(scopeKey)
+                        .cause(ex)
+                        .emit();
+            }
+        }
+        LogContract.info(log, LogDomain.SECURITY, "dashboard_sse_session_revoked")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(PLATFORM_CHANNEL_KEY.equals(scopeKey) ? null : scopeKey)
+                .field("subject", binding.userId())
+                .emit();
+        safeCompleteEmitter(emitter);
+        return false;
+    }
+
+    private void captureEmitterSession(SseEmitter emitter) {
+        if (streamSessionService == null) {
+            return;
+        }
+        EmitterSessionBinding binding = resolveEmitterSession();
+        if (binding != null) {
+            emitterSessions.put(emitter, binding);
+        }
+    }
+
+    /**
+     * Reads {@code (stream_session_id claim, subject)} from the handshake authentication. Bearer-JWT and
+     * unauthenticated callers carry no stream session claim and therefore are never session-bound.
+     */
+    private static EmitterSessionBinding resolveEmitterSession() {
+        try {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication == null || !authentication.isAuthenticated()
+                    || "anonymousUser".equals(authentication.getPrincipal())) {
+                return null;
+            }
+            if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
+                Jwt jwt = jwtAuthentication.getToken();
+                String sessionId = jwt.getClaimAsString(STREAM_SESSION_ID_CLAIM);
+                String userId = jwt.getSubject();
+                return (sessionId != null && !sessionId.isBlank())
+                        ? new EmitterSessionBinding(sessionId, userId)
+                        : null;
+            }
+            return null;
+        } catch (RuntimeException ex) {
+            // Never let identity capture break a subscriber handshake.
+            return null;
         }
     }
 
@@ -407,6 +514,12 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             set.add(emitter);
             return set;
         });
+        captureEmitterSession(emitter);
+    }
+
+    private void registerPlatformEmitter(SseEmitter emitter) {
+        platformEmitters.add(emitter);
+        captureEmitterSession(emitter);
     }
 
     private void removeTenantEmitter(String key, SseEmitter emitter) {
@@ -415,6 +528,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
             return existing.isEmpty() ? null : existing;
         });
         lastDeliveredSeq.remove(emitter);
+        emitterSessions.remove(emitter);
 
         Set<SseEmitter> remaining = tenantEmitters.get(key);
         if (remaining == null || remaining.isEmpty()) {
@@ -426,6 +540,7 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
     private void removePlatformEmitter(SseEmitter emitter) {
         platformEmitters.remove(emitter);
         lastDeliveredSeq.remove(emitter);
+        emitterSessions.remove(emitter);
         if (platformEmitters.isEmpty() && observedPlatformUntil.get() != null) {
             observedPlatformUntil.set(Instant.now(clock).plus(replayRetention));
         }
@@ -494,4 +609,15 @@ public class DashboardSseBroadcasterImpl implements DashboardSseBroadcaster {
         emitter.onTimeout(cleanup);
         emitter.onError(ex -> cleanup.run());
     }
+
+    /**
+     * Identity of the dashboard stream behind an open emitter.
+     *
+     * @param sessionId opaque {@code nt_stream_session} identifier (never logged)
+     * @param userId    bound subject, used for user-wide revocation markers
+     */
+    private record EmitterSessionBinding(String sessionId, String userId) {
+    }
 }
+
+

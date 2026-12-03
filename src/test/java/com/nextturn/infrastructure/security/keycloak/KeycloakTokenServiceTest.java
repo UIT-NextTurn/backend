@@ -5,6 +5,7 @@ import com.nextturn.dto.auth.AuthTokenResponse;
 import com.nextturn.enums.UserRole;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,8 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class KeycloakTokenServiceTest {
 
@@ -156,5 +159,17 @@ class KeycloakTokenServiceTest {
         assertThat(response.getTenantCode()).isEqualTo("shop-b");
         assertThat(response.getPrimaryRole()).isEqualTo(UserRole.TENANT_ADMIN_VALUE);
         assertThat(response.getTargetDashboardUrl()).isEqualTo("/tenant/dashboard");
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: suspending a user revokes their Dashboard SSE sessions even when Keycloak admin is mocked")
+    void logoutUserInKeycloak_RevokesDashboardStreamSessionsInMockEnvironment() {
+        // getServiceAccountToken() falls back to null here (no reachable Keycloak), i.e. the mock/offline path.
+        DashboardStreamSessionService streamSessions = mock(DashboardStreamSessionService.class);
+        tokenService.setStreamSessionService(streamSessions);
+
+        tokenService.logoutUserInKeycloak("kc-user-123");
+
+        verify(streamSessions).revokeAllForUser("kc-user-123");
     }
 }

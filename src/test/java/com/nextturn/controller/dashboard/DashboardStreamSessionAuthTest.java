@@ -4,8 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nextturn.config.CorsConfig;
 import com.nextturn.config.RestClientConfig;
 import com.nextturn.config.ScalarConfig;
+import com.nextturn.exception.AppException;
 import com.nextturn.exception.GlobalExceptionHandler;
+import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
+import com.nextturn.infrastructure.sse.DashboardStreamRateLimiter;
 import com.nextturn.infrastructure.security.TestSecurityConfig;
 import com.nextturn.infrastructure.security.config.SecurityConfig;
 import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
@@ -14,6 +17,7 @@ import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationCo
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtGrantedAuthoritiesConverter;
 import com.nextturn.infrastructure.security.principal.CurrentUserArgumentResolver;
 import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.infrastructure.sse.DashboardStreamRateLimiter;
 import com.nextturn.service.dashboard.DashboardExportService;
 import com.nextturn.service.dashboard.DashboardSseBroadcaster;
 import com.nextturn.service.dashboard.PlatformDashboardService;
@@ -27,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -40,6 +45,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
@@ -47,6 +56,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -67,6 +77,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         DashboardStreamSessionFilter.class,
         DashboardStreamTokenServiceImpl.class,
         DashboardStreamSessionServiceImpl.class,
+        DashboardStreamRateLimiter.class,
         KeycloakJwtAuthenticationConverter.class,
         KeycloakJwtGrantedAuthoritiesConverter.class,
         CurrentUserArgumentResolver.class,
@@ -98,6 +109,9 @@ class DashboardStreamSessionAuthTest {
 
     @MockitoBean
     private DashboardSseBroadcaster sseBroadcaster;
+
+    @MockitoBean
+    private DashboardStreamRateLimiter rateLimiter;
 
     private AbstractAuthenticationToken authWithRole(String role, String tenantCode) {
         Jwt.Builder builder = Jwt.withTokenValue("mock-jwt-" + role)
@@ -285,6 +299,129 @@ class DashboardStreamSessionAuthTest {
                         .header("Sec-Fetch-Site", "same-origin"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(cookie().maxAge(SESSION_COOKIE, 0));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: exceeding the per-user cap on POST .../overview/stream-token returns 429 JSON SYS_010 with Retry-After")
+    void streamToken_IsGuardedByRateLimiter() throws Exception {
+        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
+                .when(rateLimiter).tryAcquire(any(), any());
+
+        mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: the stream-token route asks the limiter for the caller's user and client IP")
+    void streamToken_ChargesRateLimitToCallerIdentity() throws Exception {
+        mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
+                .andExpect(status().isOk());
+
+        verify(rateLimiter).tryAcquire(eq("user-TENANT_ADMIN"), eq("127.0.0.1"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: exceeding the per-user cap on GET .../overview/stream returns 429 JSON SYS_010 with Retry-After")
+    void stream_IsGuardedByRateLimiter() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
+                .when(rateLimiter).tryAcquire(any(), any());
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: the rate limiter sees the first X-Forwarded-For hop as the client IP")
+    void stream_ChargesRateLimitToForwardedClientIp() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("X-Forwarded-For", "203.0.113.77, 10.0.0.1"))
+                .andExpect(status().isOk());
+
+        verify(rateLimiter).tryAcquire("user-TENANT_ADMIN", "203.0.113.77");
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: exceeding the per-user cap on POST .../overview/stream-session returns 429 JSON SYS_010 with Retry-After")
+    void streamSession_IsGuardedByRateLimiter() throws Exception {
+        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
+                .when(rateLimiter).tryAcquire(any(), any());
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()))
+                .andExpect(cookie().doesNotExist(SESSION_COOKIE));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: bootstrap-token session minting charges the rate budget to the bootstrap caller, not an anonymous user")
+    void streamSession_BootstrapMintChargesRateLimitToBootstrapUser() throws Exception {
+        String bootstrap = mintBootstrapToken();
+        clearInvocations(rateLimiter);
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .param("streamToken", bootstrap)
+                        .header("Sec-Fetch-Site", "same-origin")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
+                .andExpect(status().isOk());
+
+        verify(rateLimiter).tryAcquire(eq("user-TENANT_ADMIN"), any());
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: platform stream-token minting is rate limited per superadmin and returns 429 JSON SYS_010")
+    void platformStreamToken_IsGuardedByRateLimiter() throws Exception {
+        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
+                .when(rateLimiter).tryAcquire(any(), any());
+
+        mockMvc.perform(post("/api/v1/central/dashboard/overview/stream-token")
+                        .with(authentication(authWithRole("SUPERADMIN", null))))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()));
+    }
+
+    @Test
+    @DisplayName("Ticket 3C: platform SSE stream read charges the superadmin's rate budget and returns 429 JSON SYS_010 when exhausted")
+    void platformStream_IsGuardedByRateLimiter() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribePlatformOverview()).thenReturn(emitter);
+
+        mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
+                        .with(authentication(authWithRole("SUPERADMIN", null))))
+                .andExpect(status().isOk());
+        verify(rateLimiter).tryAcquire(eq("user-SUPERADMIN"), eq("127.0.0.1"));
+
+        doThrow(new AppException(SystemErrorCode.RATE_LIMIT_EXCEEDED, "Too many dashboard stream requests"))
+                .when(rateLimiter).tryAcquire(any(), any());
+
+        mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
+                        .with(authentication(authWithRole("SUPERADMIN", null)))
+                        .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "5"))
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()));
     }
 
     private String mintBootstrapToken() throws Exception {

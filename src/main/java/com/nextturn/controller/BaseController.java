@@ -16,8 +16,10 @@ import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
 import com.nextturn.infrastructure.security.filter.StreamSessionCookie;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.infrastructure.sse.DashboardStreamRateLimiter;
 import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import com.nextturn.service.dashboard.DashboardStreamTokenService;
+import com.nextturn.util.ClientIpUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -52,6 +54,7 @@ public abstract class BaseController {
 
     private DashboardStreamSessionService streamSessionService;
     private DashboardStreamSessionFilter streamSessionFilter;
+    private DashboardStreamRateLimiter streamRateLimiter;
 
     @Autowired(required = false)
     public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
@@ -61,6 +64,26 @@ public abstract class BaseController {
     @Autowired(required = false)
     public void setStreamSessionFilter(DashboardStreamSessionFilter streamSessionFilter) {
         this.streamSessionFilter = streamSessionFilter;
+    }
+
+    @Autowired(required = false)
+    public void setStreamRateLimiter(DashboardStreamRateLimiter streamRateLimiter) {
+        this.streamRateLimiter = streamRateLimiter;
+    }
+
+    /**
+     * Charges one token of the caller's dashboard SSE budget (10/user/min and 20/IP/min).
+     * <p>
+     * The limiter is optional so web-layer slice tests that do not import it keep booting; when
+     * present, an exhausted bucket surfaces as {@code SYS_010} -> HTTP 429 + {@code Retry-After}.
+     *
+     * @param request    current HTTP request (client IP resolution), may be {@code null}
+     * @param userId     resolved caller subject, may be {@code null} only when an anonymous call would be rejected anyway
+     */
+    protected void acquireStreamRateLimit(HttpServletRequest request, String userId) {
+        if (streamRateLimiter != null) {
+            streamRateLimiter.tryAcquire(userId, ClientIpUtil.resolve(request));
+        }
     }
 
     /**
@@ -105,6 +128,8 @@ public abstract class BaseController {
             email = principal.email();
             tenantCode = principal.tenantCode();
             authorities = principal.authorities();
+            // Charge the budget to the bootstrap caller (the single-use token is bound to them), not an anonymous peer.
+            acquireStreamRateLimit(request, userId);
         } else {
             if (currentUser == null && authentication == null) {
                 throw new AppException(SystemErrorCode.UNAUTHORIZED);
@@ -120,6 +145,7 @@ public abstract class BaseController {
                     tenantCode = currentUser.tenantId();
                 }
             }
+            acquireStreamRateLimit(request, userId);
         }
 
         DashboardStreamSessionService.IssuedSession issued = streamSessionService.issueSession(

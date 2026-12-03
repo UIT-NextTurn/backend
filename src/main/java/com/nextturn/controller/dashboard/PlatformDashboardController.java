@@ -82,8 +82,10 @@ public class PlatformDashboardController extends BaseController {
     )
     public ResponseEntity<BaseResponse<DashboardStreamTokenResponse>> createPlatformOverviewStreamToken(
             @CurrentUser AuthenticatedUser currentUser,
-            Authentication authentication
+            Authentication authentication,
+            HttpServletRequest request
     ) {
+        acquireStreamRateLimit(request, extractUserId(currentUser));
         DashboardStreamTokenResponse response = streamTokenService.issueToken(
                 currentUser,
                 authentication != null ? authentication.getAuthorities() : null,
@@ -100,8 +102,11 @@ public class PlatformDashboardController extends BaseController {
     )
     public SseEmitter streamPlatformOverview(
             @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
-            @RequestParam(value = "lastEventId", required = false) String queryLastEventId
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId,
+            @CurrentUser AuthenticatedUser currentUser,
+            HttpServletRequest request
     ) {
+        acquireStreamRateLimit(request, extractUserId(currentUser));
         if (sseBroadcaster == null) {
             SseEmitter emitter = new SseEmitter(0L);
             emitter.complete();

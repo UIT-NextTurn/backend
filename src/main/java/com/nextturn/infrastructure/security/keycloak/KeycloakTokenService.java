@@ -21,6 +21,7 @@ import com.nextturn.exception.system.SystemException;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +56,7 @@ public class KeycloakTokenService {
     private final KeycloakProperties properties;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private DashboardStreamSessionService streamSessionService;
 
     @Autowired
     public KeycloakTokenService(
@@ -69,6 +71,32 @@ public class KeycloakTokenService {
 
     public KeycloakTokenService(KeycloakProperties properties, ObjectMapper objectMapper) {
         this(properties, RestClient.builder(), objectMapper);
+    }
+
+    /**
+     * Optional dashboard stream session registry so user suspension/deletion also evicts browser SSE connections.
+     */
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
+    }
+
+    /**
+     * Tombstones every Dashboard SSE session bound to the given user, tolerating registry failures so the
+     * Keycloak SSO logout still proceeds.
+     */
+    private void revokeDashboardStreamSessions(String userId) {
+        if (streamSessionService == null) {
+            return;
+        }
+        try {
+            streamSessionService.revokeAllForUser(userId);
+        } catch (RuntimeException ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "sse_stream_user_revoked_on_logout")
+                    .outcome(LogOutcome.DEGRADED)
+                    .cause(ex)
+                    .emit();
+        }
     }
 
     /**
@@ -1297,8 +1325,14 @@ public class KeycloakTokenService {
      * @param keycloakUserId user UUID
      */
     public void logoutUserInKeycloak(String keycloakUserId) {
+        if (keycloakUserId == null || keycloakUserId.isBlank()) {
+            return;
+        }
+        // Evict browser Dashboard SSE connections before any Keycloak I/O, so the mock/offline path still revokes.
+        revokeDashboardStreamSessions(keycloakUserId);
+
         String adminToken = getServiceAccountToken();
-        if (adminToken == null || adminToken.startsWith("mock-") || keycloakUserId == null) {
+        if (adminToken == null || adminToken.startsWith("mock-")) {
             return;
         }
 

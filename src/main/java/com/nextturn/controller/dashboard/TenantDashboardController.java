@@ -96,9 +96,11 @@ public class TenantDashboardController extends BaseController {
     public ResponseEntity<BaseResponse<DashboardStreamTokenResponse>> createOverviewStreamToken(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
             @CurrentUser AuthenticatedUser currentUser,
-            Authentication authentication
+            Authentication authentication,
+            HttpServletRequest request
     ) {
         String tenantCode = ensureTenantContext(headerTenantCode);
+        acquireStreamRateLimit(request, extractUserId(currentUser));
         DashboardStreamTokenResponse response = streamTokenService.issueToken(
                 currentUser,
                 authentication != null ? authentication.getAuthorities() : null,
@@ -116,9 +118,12 @@ public class TenantDashboardController extends BaseController {
     public SseEmitter streamOverview(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
             @RequestHeader(value = "Last-Event-ID", required = false) String headerLastEventId,
-            @RequestParam(value = "lastEventId", required = false) String queryLastEventId
+            @RequestParam(value = "lastEventId", required = false) String queryLastEventId,
+            @CurrentUser AuthenticatedUser currentUser,
+            HttpServletRequest request
     ) {
         String tenantCode = ensureTenantContext(headerTenantCode);
+        acquireStreamRateLimit(request, extractUserId(currentUser));
         if (sseBroadcaster == null) {
             SseEmitter emitter = new SseEmitter(0L);
             emitter.complete();
