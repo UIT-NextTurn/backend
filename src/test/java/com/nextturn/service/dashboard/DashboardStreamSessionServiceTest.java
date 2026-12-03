@@ -91,8 +91,9 @@ class DashboardStreamSessionServiceTest {
 
         sessionService.revokeSession(issued.sessionId());
 
-        assertThat(sessionService.isSessionRevokedOrMissing(issued.sessionId(), "user-1")).isTrue();
-        assertThat(sessionService.isSessionRevokedOrMissing(issued.sessionId(), null)).isTrue();
+        assertThat(sessionService.isSessionRevoked(issued.sessionId(), "user-1")).isTrue();
+        assertThat(sessionService.isSessionRevoked(issued.sessionId(), null)).isTrue();
+        assertThat(sessionService.resolveSession(issued.sessionId())).isEmpty();
     }
 
     @Test
@@ -124,10 +125,10 @@ class DashboardStreamSessionServiceTest {
     }
 
     @Test
-    @DisplayName("An unknown session identifier is reported as revoked or missing")
-    void unknownSession_IsRevokedOrMissing() {
+    @DisplayName("An unknown session identifier resolves empty without being reported as explicitly revoked")
+    void unknownSession_ResolvesEmptyWithoutRevocationTombstone() {
         assertThat(sessionService.resolveSession("not-a-real-session")).isEmpty();
-        assertThat(sessionService.isSessionRevokedOrMissing("not-a-real-session", "user-1")).isTrue();
+        assertThat(sessionService.isSessionRevoked("not-a-real-session", "user-1")).isFalse();
     }
 
     @Test
@@ -141,12 +142,12 @@ class DashboardStreamSessionServiceTest {
 
         sessionService.revokeAllForUser("user-1");
 
-        assertThat(sessionService.isSessionRevokedOrMissing(first.sessionId(), "user-1")).isTrue();
-        assertThat(sessionService.isSessionRevokedOrMissing(second.sessionId(), "user-1")).isTrue();
+        assertThat(sessionService.isSessionRevoked(first.sessionId(), "user-1")).isTrue();
+        assertThat(sessionService.isSessionRevoked(second.sessionId(), "user-1")).isTrue();
         assertThat(sessionService.resolveSession(first.sessionId())).isEmpty();
         assertThat(sessionService.resolveSession(second.sessionId())).isEmpty();
         assertThat(sessionService.resolveSession(otherUser.sessionId())).isPresent();
-        assertThat(sessionService.isSessionRevokedOrMissing(otherUser.sessionId(), "user-2")).isFalse();
+        assertThat(sessionService.isSessionRevoked(otherUser.sessionId(), "user-2")).isFalse();
     }
 
     @Test

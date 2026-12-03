@@ -149,7 +149,10 @@ public class TenantDashboardController extends BaseController {
             HttpServletRequest request,
             HttpServletResponse response
     ) {
-        String tenantCode = ensureTenantContext(headerTenantCode);
+        if (currentUser != null && currentUser.tenantId() != null && !currentUser.tenantId().isBlank()) {
+            validateHeaderSync(currentUser.tenantId(), request);
+        }
+        ensureTenantContext(headerTenantCode);
         return issueStreamSession(
                 StreamSessionCookie.TENANT,
                 currentUser,

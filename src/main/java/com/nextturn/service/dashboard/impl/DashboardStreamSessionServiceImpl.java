@@ -126,7 +126,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
             return Optional.empty();
         }
         String cleanSessionId = sessionId.trim();
-        if (isSessionRevoked(cleanSessionId)) {
+        if (hasSessionTombstone(cleanSessionId)) {
             return Optional.empty();
         }
         StoredStreamSession stored = fetchSession(cleanSessionId);
@@ -193,21 +193,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         if (sessionId == null || sessionId.isBlank()) {
             return false;
         }
-        return isSessionRevoked(sessionId.trim()) || (userId != null && !userId.isBlank() && isUserRevoked(userId));
-    }
-
-    @Override
-    public boolean isSessionRevokedOrMissing(String sessionId, String userId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            return true;
-        }
-        if (isSessionRevoked(sessionId.trim())) {
-            return true;
-        }
-        if (userId != null && !userId.isBlank() && isUserRevoked(userId)) {
-            return true;
-        }
-        return resolveSession(sessionId).isEmpty();
+        return hasSessionTombstone(sessionId.trim()) || (userId != null && !userId.isBlank() && isUserRevoked(userId));
     }
 
     // -------------------------------------------------------------------------
@@ -268,7 +254,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
         fallbackStore.remove(sessionId);
     }
 
-    private boolean isSessionRevoked(String sessionId) {
+    private boolean hasSessionTombstone(String sessionId) {
         if (redisTemplate != null) {
             try {
                 if (Boolean.TRUE.equals(redisTemplate.hasKey(ValkeyKeyConstant.sseStreamSessionKey(revocationKey(sessionId))))) {

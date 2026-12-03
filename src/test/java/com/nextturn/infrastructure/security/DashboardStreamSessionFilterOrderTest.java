@@ -78,7 +78,7 @@ class DashboardStreamSessionFilterOrderTest {
     private DashboardSseBroadcaster sseBroadcaster;
 
     @Test
-    @DisplayName("Ticket 3B: session filter runs before the single-use token filter and Bearer authentication")
+    @DisplayName("Ticket 3B: token filter runs first, then session filter, then Bearer authentication")
     void sessionFilter_RunsBetweenTokenFilterAndBearerAuth() {
         List<Class<?>> chain = filterChainProxy.getFilterChains().get(0).getFilters().stream()
                 .map(Object::getClass)
@@ -88,11 +88,11 @@ class DashboardStreamSessionFilterOrderTest {
         int tokenIndex = chain.indexOf(DashboardStreamTokenFilter.class);
         int bearerIndex = chain.indexOf(BearerTokenAuthenticationFilter.class);
 
-        assertThat(sessionIndex)
+        assertThat(tokenIndex)
                 .as("filter chain order: %s", chain.stream().map(Class::getSimpleName).toList())
                 .isGreaterThanOrEqualTo(0);
-        assertThat(tokenIndex).isGreaterThan(sessionIndex);
-        assertThat(bearerIndex).isGreaterThan(tokenIndex);
+        assertThat(sessionIndex).isGreaterThan(tokenIndex);
+        assertThat(bearerIndex).isGreaterThan(sessionIndex);
     }
 
     /**

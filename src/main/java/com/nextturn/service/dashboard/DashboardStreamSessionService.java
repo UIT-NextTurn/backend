@@ -83,10 +83,4 @@ public interface DashboardStreamSessionService {
      * revoked. An unknown or merely expired identifier is <em>not</em> considered revoked.
      */
     boolean isSessionRevoked(String sessionId, String userId);
-
-    /**
-     * Reports whether a session identifier is explicitly revoked, expired, or unknown.
-     * When {@code userId} is supplied, a revoked-user marker also counts as revoked.
-     */
-    boolean isSessionRevokedOrMissing(String sessionId, String userId);
 }

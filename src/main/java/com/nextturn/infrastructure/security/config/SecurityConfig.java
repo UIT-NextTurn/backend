@@ -204,7 +204,11 @@ public class SecurityConfig implements WebMvcConfigurer {
             http.addFilterBefore(dashboardStreamTokenFilter, BearerTokenAuthenticationFilter.class);
         }
         if (dashboardStreamSessionFilter != null) {
-            http.addFilterBefore(dashboardStreamSessionFilter, DashboardStreamTokenFilter.class);
+            if (dashboardStreamTokenFilter != null) {
+                http.addFilterAfter(dashboardStreamSessionFilter, DashboardStreamTokenFilter.class);
+            } else {
+                http.addFilterBefore(dashboardStreamSessionFilter, BearerTokenAuthenticationFilter.class);
+            }
         }
 
         return http.build();

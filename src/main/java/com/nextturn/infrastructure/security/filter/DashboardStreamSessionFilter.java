@@ -1,10 +1,6 @@
 package com.nextturn.infrastructure.security.filter;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.nextturn.constant.DashboardEndpointConstant;
-import com.nextturn.dto.BaseResponse;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
@@ -21,11 +17,9 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -35,7 +29,6 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -59,14 +52,6 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(DashboardStreamSessionFilter.class);
     private static final String STREAM_TOKEN_PARAM = DashboardStreamTokenFilter.STREAM_TOKEN_PARAM;
-    private static final String TENANT_STREAM_URI =
-            DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
-    private static final String PLATFORM_STREAM_URI =
-            DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
-    private static final String TENANT_SESSION_URI =
-            DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION;
-    private static final String PLATFORM_SESSION_URI =
-            DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION;
 
     private final DashboardStreamSessionService streamSessionService;
     private final DashboardStreamTokenService streamTokenService;
@@ -80,7 +65,7 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
     ) {
         this.streamSessionService = streamSessionService;
         this.streamTokenService = streamTokenService;
-        this.objectMapper = objectMapper != null ? objectMapper : defaultObjectMapper();
+        this.objectMapper = objectMapper != null ? objectMapper : StreamFilterSupport.defaultObjectMapper();
     }
 
     @Override
@@ -92,8 +77,8 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
         String uri = UrlPathHelper.defaultInstance.getRequestUri(request);
         StreamSessionCookie cookieBinding = StreamSessionCookie.forUri(uri);
 
-        if (cookieBinding == null || hasBearerHeader(request)) {
-            // Bearer JWT and non-dashboard requests are authenticated elsewhere.
+        if (cookieBinding == null || StreamFilterSupport.hasBearerHeader(request) || isAlreadyAuthenticated()) {
+            // Bearer JWT, already-authenticated single-use ?streamToken=, and non-dashboard requests skip cookie auth.
             filterChain.doFilter(request, response);
             return;
         }
@@ -104,7 +89,7 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
             // proceed with the installed context so the endpoint rules decide.
             if (outcome.session() != null) {
                 installAuthentication(outcome.session());
-            } else if (outcome.sessionId() != null && !isBootstrapTokenUsable(request, cookieBinding)) {
+            } else if (outcome.sessionId() != null) {
                 // The client presented a session cookie that is no longer valid (revoked or expired).
                 cookieBinding.clearCookie(request, response);
                 if (isExplicitlyRevoked(outcome)) {
@@ -112,8 +97,9 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
                             .outcome(LogOutcome.REJECTED)
                             .field("reason", AuthErrorCode.SESSION_REVOKED.code())
                             .emit();
-                    writeError(
+                    StreamFilterSupport.writeJsonError(
                             response,
+                            objectMapper,
                             AuthErrorCode.SESSION_REVOKED.httpStatus(),
                             AuthErrorCode.SESSION_REVOKED.message(),
                             AuthErrorCode.SESSION_REVOKED.code()
@@ -183,13 +169,9 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
         return streamSessionService.isSessionRevoked(outcome.sessionId(), outcome.userId());
     }
 
-    private boolean isBootstrapTokenUsable(HttpServletRequest request, StreamSessionCookie binding) {
-        if (streamTokenService == null) {
-            return false;
-        }
-        String rawToken = request.getParameter(STREAM_TOKEN_PARAM);
-        return rawToken != null && !rawToken.isBlank()
-                && streamTokenService.consumeToken(rawToken, binding.scope()).isPresent();
+    private static boolean isAlreadyAuthenticated() {
+        Authentication existing = SecurityContextHolder.getContext().getAuthentication();
+        return existing != null && existing.isAuthenticated() && !"anonymousUser".equals(existing.getPrincipal());
     }
 
     /**
@@ -201,11 +183,13 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
             return isStreamReadUri(uri);
         }
         return HttpMethod.DELETE.matches(request.getMethod())
-                && (TENANT_SESSION_URI.equals(uri) || PLATFORM_SESSION_URI.equals(uri));
+                && (StreamFilterSupport.TENANT_SESSION_URI.equals(uri)
+                        || StreamFilterSupport.PLATFORM_SESSION_URI.equals(uri));
     }
 
     private boolean isStreamReadUri(String uri) {
-        return TENANT_STREAM_URI.equals(uri) || PLATFORM_STREAM_URI.equals(uri);
+        return StreamFilterSupport.TENANT_STREAM_URI.equals(uri)
+                || StreamFilterSupport.PLATFORM_STREAM_URI.equals(uri);
     }
 
     void installAuthentication(ConsumedStreamSession session) {
@@ -244,30 +228,6 @@ public class DashboardStreamSessionFilter extends OncePerRequestFilter {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
-
-    private void writeError(HttpServletResponse response, HttpStatus status, String message, String errorCode)
-            throws IOException {
-        if (response.isCommitted()) {
-            return;
-        }
-        response.setStatus(status.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        BaseResponse<Object> body = BaseResponse.error(status.value(), message, errorCode);
-        objectMapper.writeValue(response.getWriter(), body);
-    }
-
-    private boolean hasBearerHeader(HttpServletRequest request) {
-        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-        return authHeader != null && !authHeader.isBlank();
-    }
-
-    private static ObjectMapper defaultObjectMapper() {
-        return new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-    }
 
     /**
      * Result of reading the session cookie.

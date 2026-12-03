@@ -424,6 +424,77 @@ class DashboardStreamSessionAuthTest {
                 .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.RATE_LIMIT_EXCEEDED.code()));
     }
 
+    @Test
+    @DisplayName("Review fix: valid ?streamToken= still succeeds even when a stale/revoked nt_stream_session cookie is present")
+    void stream_ValidBootstrapToken_SucceedsAlongsideRevokedCookie() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+
+        String revokedSession = mintSessionCookie();
+        streamSessionService.revokeSession(revokedSession);
+        String freshBootstrap = mintBootstrapToken();
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .param("streamToken", freshBootstrap)
+                        .cookie(new Cookie(SESSION_COOKIE, revokedSession))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk());
+
+        verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
+    }
+
+    @Test
+    @DisplayName("Review fix: invalid ?streamToken= plus revoked cookie still returns 401 AUTH_023 SESSION_REVOKED")
+    void stream_InvalidBootstrapToken_WithRevokedCookie_ReturnsSessionRevoked() throws Exception {
+        String revokedSession = mintSessionCookie();
+        streamSessionService.revokeSession(revokedSession);
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .param("streamToken", "bogus-token")
+                        .cookie(new Cookie(SESSION_COOKIE, revokedSession))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_023"));
+    }
+
+    @Test
+    @DisplayName("Review fix: POST .../stream-session?streamToken=... works without Bearer JWT and sets nt_stream_session cookie")
+    void streamSession_BootstrapQueryTokenWithoutBearer_SetsCookie() throws Exception {
+        String bootstrap = mintBootstrapToken();
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .param("streamToken", bootstrap)
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk())
+                .andExpect(cookie().exists(SESSION_COOKIE))
+                .andExpect(cookie().httpOnly(SESSION_COOKIE, true));
+    }
+
+    @Test
+    @DisplayName("Review fix: DELETE .../stream-session rejects cross-site Sec-Fetch-Site with 403 JSON SYS_009")
+    void deleteSession_CrossSite_IsRejectedWithForbiddenJson() throws Exception {
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(delete(TENANT_SESSION_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "cross-site"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.FORBIDDEN.code()));
+    }
+
+    @Test
+    @DisplayName("Review fix: POST .../stream-session rejects mismatched X-Tenant-Code header against JWT tenant")
+    void streamSession_MismatchedTenantHeader_IsRejected() throws Exception {
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("X-Tenant-Code", "clinic-beta")
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(cookie().doesNotExist(SESSION_COOKIE));
+    }
+
     private String mintBootstrapToken() throws Exception {
         MvcResult mint = mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
                         .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))

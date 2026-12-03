@@ -4,10 +4,9 @@ import com.nextturn.constant.TenantHeaderConstant;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
 import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
-import com.nextturn.exception.AppException;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
-import com.nextturn.exception.system.SystemErrorCode;
+import com.nextturn.helper.DashboardStreamSessionCookieHelper;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -18,7 +17,6 @@ import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.infrastructure.security.service.SecurityContextHelper;
 import com.nextturn.infrastructure.sse.DashboardStreamRateLimiter;
 import com.nextturn.service.dashboard.DashboardStreamSessionService;
-import com.nextturn.service.dashboard.DashboardStreamTokenService;
 import com.nextturn.util.ClientIpUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -28,13 +26,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.context.SecurityContextHolder;
-
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.util.List;
-import java.util.Optional;
 
 /**
  * Abstract base controller providing cross-cutting helper methods for multi-tenant context binding,
@@ -108,64 +99,18 @@ public abstract class BaseController {
             HttpServletRequest request,
             HttpServletResponse response
     ) {
-        if (streamSessionService == null) {
-            throw new AppException(SystemErrorCode.INTERNAL_ERROR, "Dashboard stream sessions are not available");
-        }
-
-        DashboardStreamTokenService.StreamScope streamScope = toTokenScope(scope);
-        Optional<DashboardStreamTokenService.ConsumedStreamPrincipal> bootstrap = streamSessionFilter != null
-                ? streamSessionFilter.consumeBootstrapToken(request, body != null ? body.streamToken() : null, streamScope)
-                : Optional.empty();
-
-        String userId;
-        String email;
-        String tenantCode = null;
-        List<String> authorities;
-
-        if (bootstrap.isPresent()) {
-            DashboardStreamTokenService.ConsumedStreamPrincipal principal = bootstrap.get();
-            userId = principal.userId();
-            email = principal.email();
-            tenantCode = principal.tenantCode();
-            authorities = principal.authorities();
-            // Charge the budget to the bootstrap caller (the single-use token is bound to them), not an anonymous peer.
-            acquireStreamRateLimit(request, userId);
-        } else {
-            if (currentUser == null && authentication == null) {
-                throw new AppException(SystemErrorCode.UNAUTHORIZED);
-            }
-            userId = currentUser != null ? currentUser.userId() : authentication.getName();
-            email = currentUser != null ? currentUser.email() : null;
-            authorities = authentication != null
-                    ? authentication.getAuthorities().stream().map(GrantedAuthority::getAuthority).toList()
-                    : List.of();
-            if (scope.scope() == DashboardStreamTokenService.StreamScope.TENANT_DASHBOARD) {
-                tenantCode = TenantContextHolder.getTenantCode();
-                if (tenantCode == null && currentUser != null) {
-                    tenantCode = currentUser.tenantId();
-                }
-            }
-            acquireStreamRateLimit(request, userId);
-        }
-
-        DashboardStreamSessionService.IssuedSession issued = streamSessionService.issueSession(
-                userId, email, tenantCode, streamScope, authorities);
-
-        scope.writeCookie(request, response, issued.sessionId(), issued.expiresInSeconds(), cookieSecure);
-        LogContract.info(log, LogDomain.SECURITY, "sse_stream_session_cookie_issued")
-                .outcome(LogOutcome.SUCCESS)
-                .tenant(tenantCode)
-                .field("scope", streamScope.name())
-                .emit();
-
-        DashboardStreamSessionResponse payload = DashboardStreamSessionResponse.builder()
-                .expiresInSeconds(issued.expiresInSeconds())
-                .expiresAt(LocalDateTime.ofInstant(issued.expiresAt(), ZoneId.systemDefault()))
-                .scope(streamScope.name())
-                .streamUrl(streamUrl(streamScope))
-                .cookieName(scope.cookieName())
-                .build();
-        return ResponseEntity.ok(BaseResponse.ok("Đã tạo phiên kết nối SSE Dashboard", payload));
+        return DashboardStreamSessionCookieHelper.issueStreamSession(
+                streamSessionService,
+                streamSessionFilter,
+                streamRateLimiter,
+                cookieSecure,
+                scope,
+                currentUser,
+                authentication,
+                body,
+                request,
+                response
+        );
     }
 
     /**
@@ -180,12 +125,13 @@ public abstract class BaseController {
             HttpServletRequest request,
             HttpServletResponse response
     ) {
-        String sessionId = scope.readSessionId(request);
-        if (sessionId != null && streamSessionService != null) {
-            streamSessionService.revokeSession(sessionId);
-        }
-        scope.clearCookie(request, response);
-        return ResponseEntity.ok(BaseResponse.ok("Đã thu hồi phiên kết nối SSE Dashboard"));
+        return DashboardStreamSessionCookieHelper.revokeStreamSession(
+                streamSessionService,
+                cookieSecure,
+                scope,
+                request,
+                response
+        );
     }
 
     /**
@@ -193,16 +139,6 @@ public abstract class BaseController {
      */
     protected AuthenticatedUser currentUser() {
         return SecurityContextHelper.resolveCurrentUser().orElse(null);
-    }
-
-    private static DashboardStreamTokenService.StreamScope toTokenScope(StreamSessionCookie scope) {
-        return scope.scope();
-    }
-
-    private static String streamUrl(DashboardStreamTokenService.StreamScope streamScope) {
-        return streamScope == DashboardStreamTokenService.StreamScope.TENANT_DASHBOARD
-                ? "/api/v1/dashboard/overview/stream"
-                : "/api/v1/central/dashboard/overview/stream";
     }
 
     /**

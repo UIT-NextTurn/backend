@@ -1,9 +1,6 @@
 package com.nextturn.infrastructure.security.filter;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.nextturn.constant.DashboardEndpointConstant;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.logging.LogContract;
@@ -20,7 +17,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
@@ -28,7 +24,6 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -48,14 +43,6 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(DashboardStreamOriginValidator.class);
     private static final AntPathMatcher PATH_MATCHER = new AntPathMatcher();
     private static final String SEC_FETCH_SITE = "Sec-Fetch-Site";
-    private static final String TENANT_STREAM_URI =
-            DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
-    private static final String PLATFORM_STREAM_URI =
-            DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM;
-    private static final String TENANT_SESSION_URI =
-            DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION;
-    private static final String PLATFORM_SESSION_URI =
-            DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION;
 
     private final List<String> allowedOriginPatterns;
     private final ObjectMapper objectMapper;
@@ -69,7 +56,7 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
         this.allowedOriginPatterns = allowedOriginPatterns == null
                 ? List.of()
                 : allowedOriginPatterns.stream().map(String::trim).filter(pattern -> !pattern.isEmpty()).toList();
-        this.objectMapper = objectMapper != null ? objectMapper : defaultObjectMapper();
+        this.objectMapper = objectMapper != null ? objectMapper : StreamFilterSupport.defaultObjectMapper();
     }
 
     /**
@@ -85,7 +72,7 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain
     ) throws ServletException, IOException {
-        if (!isGuardedRequest(request) || hasBearerHeader(request)) {
+        if (!isGuardedRequest(request) || StreamFilterSupport.hasBearerHeader(request)) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -117,16 +104,18 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
     }
 
     /**
-     * True for the two SSE stream reads and the two session-minting endpoints.
+     * True for the two SSE stream reads and the two session-minting/revocation endpoints.
      */
     public boolean isGuardedRequest(HttpServletRequest request) {
         String uri = UrlPathHelper.defaultInstance.getRequestUri(request);
         String method = request.getMethod();
         if (HttpMethod.GET.matches(method)) {
-            return TENANT_STREAM_URI.equals(uri) || PLATFORM_STREAM_URI.equals(uri);
+            return StreamFilterSupport.TENANT_STREAM_URI.equals(uri)
+                    || StreamFilterSupport.PLATFORM_STREAM_URI.equals(uri);
         }
-        if (HttpMethod.POST.matches(method)) {
-            return TENANT_SESSION_URI.equals(uri) || PLATFORM_SESSION_URI.equals(uri);
+        if (HttpMethod.POST.matches(method) || HttpMethod.DELETE.matches(method)) {
+            return StreamFilterSupport.TENANT_SESSION_URI.equals(uri)
+                    || StreamFilterSupport.PLATFORM_SESSION_URI.equals(uri);
         }
         return false;
     }
@@ -144,24 +133,16 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
     }
 
     private void writeError(HttpServletResponse response, Rejection rejection) throws IOException {
-        if (response.isCommitted()) {
-            return;
-        }
-        response.setStatus(rejection.status().value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        BaseResponse<Object> body = BaseResponse.error(
-                rejection.status().value(),
-                rejection.status() == HttpStatus.FORBIDDEN ? "Access denied: cross-site request rejected" : rejection.message(),
+        String message = rejection.status() == HttpStatus.FORBIDDEN
+                ? "Access denied: cross-site request rejected"
+                : rejection.message();
+        StreamFilterSupport.writeJsonError(
+                response,
+                objectMapper,
+                rejection.status(),
+                message,
                 SystemErrorCode.FORBIDDEN.code()
         );
-        objectMapper.writeValue(response.getWriter(), body);
-    }
-
-    private boolean hasBearerHeader(HttpServletRequest request) {
-        String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-        return authHeader != null && !authHeader.isBlank();
     }
 
     /**
@@ -186,11 +167,5 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
         static Rejection originNotAllowed(String origin) {
             return new Rejection(HttpStatus.FORBIDDEN, "origin-not-allowed:" + origin);
         }
-    }
-
-    private static ObjectMapper defaultObjectMapper() {
-        return new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 }
