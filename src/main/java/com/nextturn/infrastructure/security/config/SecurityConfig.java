@@ -10,12 +10,14 @@ import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
 import com.nextturn.infrastructure.security.filter.DashboardStreamOriginValidator;
 import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
 import com.nextturn.infrastructure.security.filter.DashboardStreamTokenFilter;
+import com.nextturn.infrastructure.security.filter.OptionalPublicJwtAuthenticationFilter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationConverter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakProperties;
 import com.nextturn.infrastructure.security.principal.CurrentUserArgumentResolver;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -23,8 +25,10 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -123,8 +127,35 @@ public class SecurityConfig implements WebMvcConfigurer {
         return registration;
     }
 
+    /**
+     * Prevents Spring Boot from auto-registering the filter in the servlet container filter chain.
+     * It must only run inside the Spring Security chain, right after {@code BearerTokenAuthenticationFilter};
+     * otherwise {@code SecurityContextHolderFilter} would reset the authentication it established.
+     */
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public FilterRegistrationBean<OptionalPublicJwtAuthenticationFilter> optionalPublicJwtAuthenticationFilterRegistration(
+            OptionalPublicJwtAuthenticationFilter filter
+    ) {
+        FilterRegistrationBean<OptionalPublicJwtAuthenticationFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    public OptionalPublicJwtAuthenticationFilter optionalPublicJwtAuthenticationFilter(
+            ObjectProvider<JwtDecoder> jwtDecoderProvider
+    ) {
+        return new OptionalPublicJwtAuthenticationFilter(
+                jwtDecoderProvider.getIfAvailable(),
+                keycloakJwtAuthenticationConverter
+        );
+    }
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            OptionalPublicJwtAuthenticationFilter optionalPublicJwtAuthenticationFilter
+    ) throws Exception {
         AuthenticationEntryPoint jsonEntryPoint = jsonAuthenticationEntryPoint();
         AccessDeniedHandler jsonAccessDeniedHandler = jsonAccessDeniedHandler();
 
@@ -145,6 +176,12 @@ public class SecurityConfig implements WebMvcConfigurer {
                         .requestMatchers("/api/v1/auth/idp", "/api/v1/auth/idp/**").hasRole("TENANT_ADMIN")
                         .requestMatchers("/api/v1/services", "/api/v1/services/**").hasRole("TENANT_ADMIN")
                         .requestMatchers("/api/v1/calendar", "/api/v1/calendar/**").hasRole("TENANT_ADMIN")
+                        // Facility-wide appointment listings are staff-only; END_USER uses /my and ownership-checked detail endpoints
+                        .requestMatchers(HttpMethod.GET, "/api/v1/appointments", "/api/v1/customer/appointments")
+                        .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
+                        // Detail/history reads are shared by customers and staff; ownership is enforced in the service.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/appointments/**", "/api/v1/customer/appointments/**")
+                        .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
                         .requestMatchers("/api/v1/appointments", "/api/v1/appointments/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
                         .requestMatchers("/api/v1/tickets", "/api/v1/tickets/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
                         .requestMatchers("/api/v1/check-in", "/api/v1/check-in/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
@@ -198,7 +235,8 @@ public class SecurityConfig implements WebMvcConfigurer {
                     oauth2.accessDeniedHandler(jsonAccessDeniedHandler);
                     oauth2.jwt(jwt -> jwt.jwtAuthenticationConverter(keycloakJwtAuthenticationConverter));
                 })
-                .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class);
+                .addFilterAfter(optionalPublicJwtAuthenticationFilter, BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(tenantContextFilter, OptionalPublicJwtAuthenticationFilter.class);
 
         if (dashboardStreamTokenFilter != null) {
             http.addFilterBefore(dashboardStreamTokenFilter, BearerTokenAuthenticationFilter.class);

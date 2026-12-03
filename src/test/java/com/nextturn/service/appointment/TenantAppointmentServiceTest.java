@@ -405,4 +405,62 @@ class TenantAppointmentServiceTest {
         assertThat(history.get(0).getAppointmentCode()).isEqualTo("APT-20261125-0001");
         assertThat(history.get(0).getTenantName()).isEqualTo("Phòng khám Đa khoa Alpha");
     }
+
+    private TenantAppointment ownedAppointment(String userId) {
+        return TenantAppointment.builder()
+                .id("apt-uuid-1")
+                .appointmentCode("APT-20261125-0001")
+                .userId(userId)
+                .service(service)
+                .slot(heldSlot)
+                .customerName("Nguyễn Văn Khách")
+                .customerPhone("0901234567")
+                .status(AppointmentStatus.CONFIRMED)
+                .build();
+    }
+
+    @Test
+    @DisplayName("REQ-APT-05: getAppointmentById allows a customer to read their own appointment")
+    void getAppointmentById_OwnAppointment_Success() {
+        when(appointmentRepository.findByIdWithDetails("apt-uuid-1"))
+                .thenReturn(Optional.of(ownedAppointment("user-uuid-999")));
+
+        AppointmentResponse response = appointmentService.getAppointmentById("apt-uuid-1", "user-uuid-999", false);
+
+        assertThat(response.getAppointmentCode()).isEqualTo("APT-20261125-0001");
+    }
+
+    @Test
+    @DisplayName("REQ-APT-05: getAppointmentById rejects a customer reading another user's appointment with 403 APPT_015")
+    void getAppointmentById_OtherUsersAppointment_ThrowsForbidden() {
+        when(appointmentRepository.findByIdWithDetails("apt-uuid-1"))
+                .thenReturn(Optional.of(ownedAppointment("user-uuid-999")));
+
+        assertThatThrownBy(() -> appointmentService.getAppointmentById("apt-uuid-1", "intruder", false))
+                .isInstanceOf(AppointmentException.class)
+                .hasFieldOrPropertyWithValue("code", AppointmentErrorCode.UNAUTHORIZED_APPOINTMENT_ACCESS.code());
+        assertThat(AppointmentErrorCode.UNAUTHORIZED_APPOINTMENT_ACCESS.httpStatus().value()).isEqualTo(403);
+    }
+
+    @Test
+    @DisplayName("REQ-APT-05: getAppointmentById rejects anonymous access to an appointment")
+    void getAppointmentById_Anonymous_ThrowsForbidden() {
+        when(appointmentRepository.findByIdWithDetails("apt-uuid-1"))
+                .thenReturn(Optional.of(ownedAppointment("user-uuid-999")));
+
+        assertThatThrownBy(() -> appointmentService.getAppointmentById("apt-uuid-1", null, false))
+                .isInstanceOf(AppointmentException.class)
+                .hasFieldOrPropertyWithValue("code", AppointmentErrorCode.UNAUTHORIZED_APPOINTMENT_ACCESS.code());
+    }
+
+    @Test
+    @DisplayName("REQ-APT-05: getAppointmentById allows staff to read any appointment")
+    void getAppointmentById_StaffCanReadAnyAppointment() {
+        when(appointmentRepository.findByIdWithDetails("apt-uuid-1"))
+                .thenReturn(Optional.of(ownedAppointment("user-uuid-999")));
+
+        AppointmentResponse response = appointmentService.getAppointmentById("apt-uuid-1", "staff-user", true);
+
+        assertThat(response.getAppointmentCode()).isEqualTo("APT-20261125-0001");
+    }
 }

@@ -6,6 +6,7 @@ import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.appointment.AppointmentResponse;
 import com.nextturn.dto.appointment.CancelAppointmentRequest;
+import com.nextturn.dto.appointment.CreateAppointmentRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
 import com.nextturn.infrastructure.security.annotation.CurrentUser;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -72,17 +74,37 @@ public class TenantAppointmentController extends BaseController {
         return ResponseEntity.ok(BaseResponse.ok("Lấy danh sách cuộc hẹn của cơ sở thành công", appointments));
     }
 
+    @PostMapping
+    @Operation(
+            summary = "Đặt lịch hẹn cho khách hàng đã đăng nhập (REQ-APT-03)",
+            description = "Creates a confirmed appointment for the authenticated customer or, for staff, on behalf of a customer."
+    )
+    public ResponseEntity<BaseResponse<AppointmentResponse>> createAppointment(
+            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
+            @Valid @RequestBody CreateAppointmentRequest request,
+            @CurrentUser AuthenticatedUser currentUser
+    ) {
+        ensureTenantContext(headerTenantCode, null);
+        String userId = extractUserId(currentUser);
+        AppointmentResponse response = appointmentService.createAppointment(request, userId);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(BaseResponse.created("Đặt lịch hẹn thành công", response));
+    }
+
     @GetMapping(AppointmentEndpointConstant.APPOINTMENT_BY_ID)
     @Operation(
             summary = "Chi tiết cuộc hẹn theo ID hoặc mã cuộc hẹn",
-            description = "Returns detailed appointment information."
+            description = "Returns detailed appointment information; customers may only read their own appointments."
     )
     public ResponseEntity<BaseResponse<AppointmentResponse>> getAppointmentById(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
-            @PathVariable String appointmentId
+            @PathVariable String appointmentId,
+            @CurrentUser AuthenticatedUser currentUser
     ) {
         ensureTenantContext(headerTenantCode, null);
-        AppointmentResponse response = appointmentService.getAppointmentById(appointmentId);
+        String userId = extractUserId(currentUser);
+        boolean isStaff = isStaffUser(currentUser);
+        AppointmentResponse response = appointmentService.getAppointmentById(appointmentId, userId, isStaff);
         return ResponseEntity.ok(BaseResponse.ok("Lấy thông tin chi tiết cuộc hẹn thành công", response));
     }
 

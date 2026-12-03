@@ -151,7 +151,7 @@ public class TenantAppointmentQueryServiceImpl extends BaseService implements Te
 
     @Override
     @Transactional(readOnly = true)
-    public AppointmentResponse getAppointmentById(String appointmentId) {
+    public AppointmentResponse getAppointmentById(String appointmentId, String authenticatedUserId, boolean isAdminOrStaff) {
         String tenantCode = resolveCurrentTenantCode();
         String tenantName = resolveTenantName(tenantCode);
         int cancelDeadlineHours = resolveCancellationDeadlineHours();
@@ -159,6 +159,15 @@ public class TenantAppointmentQueryServiceImpl extends BaseService implements Te
         TenantAppointment appointment = appointmentRepository.findByIdWithDetails(appointmentId)
                 .or(() -> appointmentRepository.findByAppointmentCodeIgnoreCase(appointmentId))
                 .orElseThrow(() -> new AppointmentException(AppointmentErrorCode.APPOINTMENT_NOT_FOUND));
+
+        if (!isAdminOrStaff) {
+            boolean ownsAppointment = authenticatedUserId != null
+                    && !authenticatedUserId.isBlank()
+                    && authenticatedUserId.equals(appointment.getUserId());
+            if (!ownsAppointment) {
+                throw new AppointmentException(AppointmentErrorCode.UNAUTHORIZED_APPOINTMENT_ACCESS);
+            }
+        }
 
         return AppointmentResponse.fromEntity(
                 appointment,

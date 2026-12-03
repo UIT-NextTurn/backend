@@ -105,10 +105,16 @@ public interface TenantAppointmentService {
     List<AppointmentResponse> getAllTenantAppointments();
 
     /**
-     * Retrieves a single appointment by ID in the current tenant facility.
+     * Retrieves a single appointment by ID in the current tenant facility while enforcing ownership.
      *
-     * @param appointmentId appointment UUID
+     * @param appointmentId       appointment UUID or appointmentCode
+     * @param authenticatedUserId authenticated caller userId, or {@code null} when anonymous
+     * @param isAdminOrStaff      true if invoked by TENANT_ADMIN or COUNTER_STAFF (bypasses ownership check)
      * @return appointment detail response
      */
-    AppointmentResponse getAppointmentById(String appointmentId);
+    AppointmentResponse getAppointmentById(
+            String appointmentId,
+            String authenticatedUserId,
+            boolean isAdminOrStaff
+    );
 }
