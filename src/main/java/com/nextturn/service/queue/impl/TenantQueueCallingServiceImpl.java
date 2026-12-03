@@ -39,6 +39,7 @@ import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
+import com.nextturn.infrastructure.sse.SseKeyedRunnable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -200,7 +201,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
         LogContract.info(log, LogDomain.QUEUE, "ticket_called")
                 .outcome(LogOutcome.SUCCESS)
                 .tenant(tenantCode)
-                .entity("ticket", outcome.response().getTicketCode())
+                .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
                 .field("customerType", outcome.response().getCustomerType())
                 .field("serviceCode", outcome.response().getServiceCode())
                 .emit();
@@ -268,7 +269,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
         LogContract.info(log, LogDomain.QUEUE, "ticket_serving")
                 .outcome(LogOutcome.SUCCESS)
                 .tenant(tenantCode)
-                .entity("ticket", outcome.response().getTicketCode())
+                .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
                 .field("provider", outcome.response().getProviderName())
                 .emit();
         return outcome.response();
@@ -455,11 +456,11 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             List<TenantQueueTicket> active = ticketRepository.findActiveLobbyTicketsByWorkDate(today);
             List<QueueTicketSummaryResponse> calling = active.stream()
                     .filter(t -> t.getStatus() == TicketStatus.CALLING)
-                    .map(t -> toBoardCard(t, now))
+                    .map(t -> toPublicLobbyCard(t, now))
                     .toList();
             List<QueueTicketSummaryResponse> serving = active.stream()
                     .filter(t -> t.getStatus() == TicketStatus.SERVING)
-                    .map(t -> toBoardCard(t, now))
+                    .map(t -> toPublicLobbyCard(t, now))
                     .toList();
 
             return LobbyDisplayResponse.builder()
@@ -584,6 +585,32 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
                 .build();
     }
 
+    /**
+     * Public lobby frame: only display-safe fields are populated. Internal DB identifiers,
+     * customer PII (name/phone) and staff/provider identities are intentionally omitted, mirroring
+     * the SSE snapshot emitted by {@code TenantLobbySseBroadcasterImpl#toSummaryCard}.
+     */
+    private QueueTicketSummaryResponse toPublicLobbyCard(TenantQueueTicket t, LocalDateTime now) {
+        return QueueTicketSummaryResponse.builder()
+                .ticketCode(t.getTicketCode())
+                .sequenceNumber(t.getSequenceNumber())
+                .serviceCode(t.getService() != null ? t.getService().getServiceCode() : null)
+                .serviceName(t.getService() != null ? t.getService().getServiceName() : null)
+                .customerType(t.getCustomerType())
+                .status(t.getStatus())
+                .priorityScore(stateMachine.computePriorityScore(t, now))
+                .waitingMinutes(stateMachine.computeWaitingMinutes(t, now))
+                .recallCount(t.getRecallCount())
+                .version(t.getVersion())
+                .autoCompleted(t.getAutoCompleted())
+                .counterLabel(t.getCounterLabel())
+                .issuedAt(t.getIssuedAt())
+                .calledAt(t.getCalledAt())
+                .servedAt(t.getServedAt())
+                .completedAt(t.getCompletedAt())
+                .build();
+    }
+
     private void broadcastAll(String tenantCode, TenantQueueTicket ticket, String eventType) {
         if (ticket == null) {
             return;
@@ -610,12 +637,12 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
     private void submitPostCommit(Runnable task, String tenantCode, String ticketCode) {
         if (postCommitExecutor != null) {
             try {
-                postCommitExecutor.execute(task);
+                postCommitExecutor.execute(new SseKeyedRunnable(tenantCode, task));
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "post_commit_fanout_submit")
                         .outcome(LogOutcome.DEGRADED)
                         .tenant(tenantCode)
-                        .entity("ticket", ticketCode)
+                        .entity("ticket", maskSensitiveId(ticketCode))
                         .cause(ex)
                         .emit();
             }
@@ -667,7 +694,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "notification_hook")
                         .outcome(LogOutcome.DEGRADED)
-                        .entity("ticket", ticket.getTicketCode())
+                        .entity("ticket", maskSensitiveId(ticket.getTicketCode()))
                         .cause(ex)
                         .emit();
             }
@@ -680,7 +707,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "feedback_survey_hook")
                         .outcome(LogOutcome.DEGRADED)
-                        .entity("ticket", ticket.getTicketCode())
+                        .entity("ticket", maskSensitiveId(ticket.getTicketCode()))
                         .cause(ex)
                         .emit();
             }
@@ -697,7 +724,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "dashboard_analytics_hook")
                         .outcome(LogOutcome.DEGRADED)
-                        .entity("ticket", ticket.getTicketCode())
+                        .entity("ticket", maskSensitiveId(ticket.getTicketCode()))
                         .cause(ex)
                         .emit();
             }
@@ -710,7 +737,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "ticket_sse_hook")
                         .outcome(LogOutcome.DEGRADED)
-                        .entity("ticket", ticket.getTicketCode())
+                        .entity("ticket", maskSensitiveId(ticket.getTicketCode()))
                         .cause(ex)
                         .emit();
             }
@@ -721,11 +748,26 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.QUEUE, "lobby_sse_hook")
                         .outcome(LogOutcome.DEGRADED)
-                        .entity("ticket", ticket.getTicketCode())
+                        .entity("ticket", maskSensitiveId(ticket.getTicketCode()))
                         .cause(ex)
                         .emit();
             }
         }
+    }
+
+    /**
+     * Redacts a ticket code/id before it reaches application logs, keeping only the last two
+     * characters so operators can correlate events without leaking a full identifier.
+     */
+    static String maskSensitiveId(String value) {
+        if (value == null || value.isBlank()) {
+            return "***";
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() <= 2) {
+            return "***";
+        }
+        return "***" + trimmed.substring(trimmed.length() - 2);
     }
 
     private record CallOutcome(TenantQueueTicket ticket, TicketResponse response) {

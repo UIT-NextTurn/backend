@@ -10,6 +10,7 @@ import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.ReplayPlan;
+import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
 import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
@@ -73,6 +74,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
     private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
     private SseEventReplayBuffer<TicketQueueEventResponse> replayBuffer;
     private SseHeartbeatExecutor heartbeatExecutor;
+    private SseCoalescingExecutor deliveryExecutor;
 
     @Autowired
     public TenantTicketSseBroadcasterImpl(@Autowired(required = false) TenantTicketQueryService ticketQueryService) {
@@ -126,6 +128,15 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
     @Autowired(required = false)
     public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
         this.heartbeatExecutor = heartbeatExecutor;
+    }
+
+    /**
+     * Optional fan-out executor used to detect delivery gaps and force one reset snapshot instead of
+     * replaying an incomplete tail.
+     */
+    @Autowired(required = false)
+    public void setDeliveryExecutor(SseCoalescingExecutor deliveryExecutor) {
+        this.deliveryExecutor = deliveryExecutor;
     }
 
     private void rebuildReplayBuffer() {
@@ -214,7 +225,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                     emitter,
                     ticketChannelKey,
                     lastEventId,
-                    null,
+                    SseSubscriptionHelper.resolveResetReason(deliveryExecutor, ticketChannelKey, null),
                     replayBuffer,
                     lastDeliveredSeq,
                     "INITIAL_SNAPSHOT",
@@ -409,7 +420,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         } catch (Exception ex) {
             LogContract.debug(log, LogDomain.TICKET, "ticket_sse_heartbeat_evict")
                     .outcome(LogOutcome.DEGRADED)
-                    .entity("ticket", ticketId)
+                    .entity("ticket", maskSensitiveId(ticketId))
                     .cause(ex)
                     .emit();
             safeCompleteEmitter(emitter, ex);
@@ -510,9 +521,11 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         boolean isCalling = TicketStatus.CALLING.equals(snapshot.getStatus());
         boolean isApproaching = !isCalling && Boolean.TRUE.equals(snapshot.getApproachingTurnAlert());
         String highlightColor = isCalling ? "#EF4444" : (isApproaching ? "#F97316" : null);
+        // Staff names are internal PII and must never leak into public SSE frames; only the
+        // operator-configured counter label (e.g. "Desk 3") is safe for public display.
         String counterDesk = snapshot.getCounterLabel() != null && !snapshot.getCounterLabel().isBlank()
                 ? snapshot.getCounterLabel()
-                : snapshot.getCounterStaffName();
+                : null;
         String alertMessage = null;
         if (isCalling) {
             alertMessage = "Số thứ tự [" + snapshot.getTicketCode() + "] xin mời đến "
@@ -525,7 +538,8 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         return TicketQueueEventResponse.builder()
                 .eventType(eventType)
                 .reason(reason)
-                .ticketId(snapshot.getId())
+                // Internal DB ticket id, feedback token and token expiry are intentionally omitted
+                // from the public SSE contract (privacy: no internal IDs or one-time secrets).
                 .ticketCode(snapshot.getTicketCode())
                 .status(snapshot.getStatus())
                 .currentServingNumber(snapshot.getCurrentServingNumber())
@@ -538,8 +552,6 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                 .highlightColor(highlightColor)
                 .counterLabel(counterDesk)
                 .alertMessage(alertMessage)
-                .feedbackToken(snapshot.getFeedbackToken())
-                .feedbackExpiresAt(snapshot.getFeedbackExpiresAt())
                 .timestamp(LocalDateTime.now(clock))
                 .build();
     }
@@ -566,5 +578,20 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
         }
         int sep = queueKey.indexOf(':');
         return sep >= 0 ? queueKey.substring(0, sep) : queueKey;
+    }
+
+    /**
+     * Redacts a ticket id/code before it reaches application logs, keeping only the last two
+     * characters so operators can correlate events without leaking a full identifier.
+     */
+    static String maskSensitiveId(String value) {
+        if (value == null || value.isBlank()) {
+            return "***";
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() <= 2) {
+            return "***";
+        }
+        return "***" + trimmed.substring(trimmed.length() - 2);
     }
 }

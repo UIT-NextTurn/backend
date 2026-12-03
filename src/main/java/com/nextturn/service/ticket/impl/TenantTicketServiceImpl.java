@@ -32,6 +32,7 @@ import com.nextturn.config.AsyncConfig;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.infrastructure.sse.SseKeyedRunnable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -313,7 +314,7 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     private void submitPostCommit(Runnable task, String tenantCode, String ticketCode) {
         if (postCommitExecutor != null) {
             try {
-                postCommitExecutor.execute(task);
+                postCommitExecutor.execute(new SseKeyedRunnable(tenantCode, task));
             } catch (Exception ex) {
                 LogContract.warn(log, LogDomain.TICKET, "post_commit_fanout_submit")
                         .outcome(LogOutcome.DEGRADED)

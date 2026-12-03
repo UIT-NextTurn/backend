@@ -39,10 +39,14 @@ public final class SseCoalescingExecutor implements Executor {
     private final ThreadPoolTaskExecutor delegate;
     private final Function<Runnable, Object> keyExtractor;
     private final long drainIntervalMs;
+    private static final int MAX_GAP_CHANNEL_ENTRIES = 100_000;
+
     private final ConcurrentHashMap<Object, Runnable> pending = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Object, Long> gapAppliedByChannel = new ConcurrentHashMap<>();
     private final Object drainSignal = new Object();
     private final AtomicLong rejectedCount = new AtomicLong(0L);
     private final AtomicLong coalescedCount = new AtomicLong(0L);
+    private final AtomicLong deliveryGapEpoch = new AtomicLong(0L);
     private final Thread drainer;
     private volatile boolean running = true;
 
@@ -106,6 +110,13 @@ public final class SseCoalescingExecutor implements Executor {
         if (replaced[0]) {
             coalescedCount.incrementAndGet();
         }
+        // Delivery for this channel may be incomplete until the parked task is drained. Record the
+        // gap so an SSE reconnect is answered with an explicit reset snapshot instead of a silent
+        // partial replay.
+        deliveryGapEpoch.incrementAndGet();
+        if (gapAppliedByChannel.size() > MAX_GAP_CHANNEL_ENTRIES) {
+            gapAppliedByChannel.clear();
+        }
         synchronized (drainSignal) {
             drainSignal.notifyAll();
         }
@@ -164,6 +175,34 @@ public final class SseCoalescingExecutor implements Executor {
 
     public int getPendingKeyCount() {
         return pending.size();
+    }
+
+    /**
+     * Current delivery-gap generation. Incremented whenever a fan-out task is parked because the
+     * bounded pool rejected it, meaning a committed event may not yet be recorded for replay.
+     */
+    public long getDeliveryGapEpoch() {
+        return deliveryGapEpoch.get();
+    }
+
+    /**
+     * Returns {@code true} when a delivery gap occurred for {@code channelKey} since the last time this
+     * channel was asked. The caller responds with one explicit reset snapshot, then the gap is consumed.
+     * The first observation of a channel never reports a gap, so a brand-new channel still cold-starts.
+     */
+    public boolean hasUnresolvedGap(Object channelKey) {
+        Object key = channelKey != null ? channelKey : GLOBAL_KEY;
+        long current = deliveryGapEpoch.get();
+        Long applied = gapAppliedByChannel.get(key);
+        if (applied == null) {
+            gapAppliedByChannel.putIfAbsent(key, current);
+            return false;
+        }
+        if (current > applied) {
+            gapAppliedByChannel.put(key, current);
+            return true;
+        }
+        return false;
     }
 
     public ThreadPoolTaskExecutor getDelegate() {

@@ -6,13 +6,10 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
-
-import java.util.concurrent.Executor;
 
 /**
  * Configuration enabling asynchronous method execution across the application
@@ -43,7 +40,7 @@ public class AsyncConfig {
      * running on the caller thread, so HTTP request latency never depends on subscriber sockets.
      */
     @Bean(name = QUEUE_EVENT_EXECUTOR)
-    public Executor queueEventExecutor() {
+    public SseCoalescingExecutor queueEventExecutor() {
         return createQueueEventExecutor();
     }
 
@@ -69,10 +66,18 @@ public class AsyncConfig {
             throw new java.util.concurrent.RejectedExecutionException("queueEventExecutor saturated");
         });
         executor.initialize();
-        return SseCoalescingExecutor.wrap(executor, AsyncConfig::newGlobalKey);
+        return SseCoalescingExecutor.wrap(executor, AsyncConfig::channelKey);
     }
 
-    private static Object newGlobalKey(Runnable task) {
+    /**
+     * Per-channel coalescing key. Tasks submitted by the queue/ticket fan-out are wrapped in
+     * {@link com.nextturn.infrastructure.sse.SseKeyedRunnable} with their stream channel key so one
+     * tenant's overflow never evicts another tenant's pending notification.
+     */
+    private static Object channelKey(Runnable task) {
+        if (task instanceof com.nextturn.infrastructure.sse.SseKeyedRunnable keyed && keyed.key() != null) {
+            return keyed.key();
+        }
         return SseCoalescingExecutor.GLOBAL_KEY;
     }
 }

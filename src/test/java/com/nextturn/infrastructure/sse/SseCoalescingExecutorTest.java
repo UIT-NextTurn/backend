@@ -125,6 +125,79 @@ class SseCoalescingExecutorTest {
         assertThat(latestValue.get()).isEqualTo(9);
     }
 
+    @Test
+    @DisplayName("Per-key coalescing keeps one pending task per channel instead of a single global slot")
+    void perKeyCoalescing_keepsNewestPerChannel() throws Exception {
+        ThreadPoolTaskExecutor keyed = new ThreadPoolTaskExecutor();
+        keyed.setCorePoolSize(1);
+        keyed.setMaxPoolSize(1);
+        keyed.setQueueCapacity(1);
+        keyed.setThreadNamePrefix("coalesce-keyed-");
+        keyed.setWaitForTasksToCompleteOnShutdown(false);
+        keyed.setRejectedExecutionHandler((task, pool) -> {
+            throw new java.util.concurrent.RejectedExecutionException("full");
+        });
+        keyed.initialize();
+        SseCoalescingExecutor keyedExecutor = SseCoalescingExecutor.wrap(
+                keyed, task -> task instanceof SseKeyedRunnable k ? k.key() : SseCoalescingExecutor.GLOBAL_KEY);
+        try {
+            CountDownLatch blocker = new CountDownLatch(1);
+            CountDownLatch started = new CountDownLatch(1);
+            List<String> executed = new CopyOnWriteArrayList<>();
+
+            keyed.execute(() -> {
+                started.countDown();
+                await(blocker);
+            });
+            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+
+            keyedExecutor.execute(new SseKeyedRunnable("fill", () -> executed.add("fill")));
+
+            keyedExecutor.execute(new SseKeyedRunnable("channel-a", () -> executed.add("a1")));
+            keyedExecutor.execute(new SseKeyedRunnable("channel-a", () -> executed.add("a2")));
+            keyedExecutor.execute(new SseKeyedRunnable("channel-b", () -> executed.add("b1")));
+            keyedExecutor.execute(new SseKeyedRunnable("channel-b", () -> executed.add("b2")));
+
+            assertThat(keyedExecutor.getPendingKeyCount()).isEqualTo(2);
+            assertThat(keyedExecutor.getCoalescedCount()).isGreaterThanOrEqualTo(2);
+
+            blocker.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (System.nanoTime() < deadline && !(executed.contains("a2") && executed.contains("b2"))) {
+                Thread.sleep(20);
+            }
+            assertThat(executed).contains("a2", "b2");
+            assertThat(executed).doesNotContain("a1", "b1");
+        } finally {
+            keyedExecutor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("A parked fan-out task records one delivery gap per channel for forced reset")
+    void parkedTask_marksOneDeliveryGapPerChannel() throws Exception {
+        CountDownLatch blocker = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        delegate.execute(() -> {
+            started.countDown();
+            await(blocker);
+        });
+        assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+
+        // Observe the channel before any gap so this is a reconnect, not a first-ever cold start.
+        assertThat(executor.hasUnresolvedGap("channel-x")).isFalse();
+
+        executor.execute(() -> { }); // fills queue
+        executor.execute(() -> { }); // rejected -> parked -> gap recorded
+
+        assertThat(executor.hasUnresolvedGap("channel-x")).isTrue();
+        assertThat(executor.hasUnresolvedGap("channel-x")).isFalse();
+        // The gap is per channel: an unrelated channel that was never observed still cold-starts once.
+        assertThat(executor.hasUnresolvedGap("channel-y")).isFalse();
+
+        blocker.countDown();
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             latch.await(5, TimeUnit.SECONDS);

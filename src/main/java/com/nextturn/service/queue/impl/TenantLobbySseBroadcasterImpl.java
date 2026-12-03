@@ -11,6 +11,7 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer;
 import com.nextturn.infrastructure.sse.SseEventReplayBuffer.BufferedEvent;
+import com.nextturn.infrastructure.sse.SseCoalescingExecutor;
 import com.nextturn.infrastructure.sse.SseHeartbeatExecutor;
 import com.nextturn.infrastructure.sse.SseReplayMemoryTracker;
 import com.nextturn.infrastructure.sse.SseResetReason;
@@ -71,6 +72,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
     private SseReplayMemoryTracker replayMemoryTracker = new SseReplayMemoryTracker();
     private SseEventReplayBuffer<LobbyEventResponse> replayBuffer;
     private SseHeartbeatExecutor heartbeatExecutor;
+    private SseCoalescingExecutor deliveryExecutor;
 
     @Autowired
     public TenantLobbySseBroadcasterImpl(
@@ -131,6 +133,15 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
         this.heartbeatExecutor = heartbeatExecutor;
     }
 
+    /**
+     * Optional fan-out executor used to detect delivery gaps and force one reset snapshot instead of
+     * replaying an incomplete tail.
+     */
+    @Autowired(required = false)
+    public void setDeliveryExecutor(SseCoalescingExecutor deliveryExecutor) {
+        this.deliveryExecutor = deliveryExecutor;
+    }
+
     private void rebuildReplayBuffer() {
         this.replayBuffer = new SseEventReplayBuffer<>(replayBufferSize, replayRetention, clock, replayMemoryTracker);
     }
@@ -163,13 +174,15 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
         emitter.onError(ex -> cleanup.run());
 
         SseResetReason rolloverReason = detectWorkDateRollover(key, channelKey, lastEventId);
+        SseResetReason effectiveReset = SseSubscriptionHelper.resolveResetReason(
+                deliveryExecutor, channelKey, rolloverReason);
 
         try {
             SseSubscriptionHelper.subscribeWithReplay(
                     emitter,
                     channelKey,
                     lastEventId,
-                    rolloverReason,
+                    effectiveReset,
                     replayBuffer,
                     lastDeliveredSeq,
                     "INITIAL_DISPLAY",
@@ -387,26 +400,21 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
                 : (t.getIssuedAt() != null ? Math.max(0L, Duration.between(t.getIssuedAt(), now).toMinutes()) : 0L);
         long score = stateMachine != null ? stateMachine.computePriorityScore(t, now) : 0L;
 
+        // Public lobby frame: only display-safe fields are populated. Internal DB identifiers,
+        // customer PII (name/phone) and staff/provider identities are intentionally omitted.
         return QueueTicketSummaryResponse.builder()
-                .id(t.getId())
                 .ticketCode(t.getTicketCode())
                 .sequenceNumber(t.getSequenceNumber())
-                .serviceId(t.getService() != null ? t.getService().getId() : null)
                 .serviceCode(t.getService() != null ? t.getService().getServiceCode() : null)
                 .serviceName(t.getService() != null ? t.getService().getServiceName() : null)
                 .customerType(t.getCustomerType())
-                .customerName(t.getCustomerName())
                 .status(t.getStatus())
                 .priorityScore(score)
                 .waitingMinutes(waitMins)
                 .recallCount(t.getRecallCount())
                 .version(t.getVersion())
                 .autoCompleted(t.getAutoCompleted())
-                .counterStaffId(t.getCounterStaff() != null ? t.getCounterStaff().getId() : null)
-                .counterStaffName(t.getCounterStaff() != null ? t.getCounterStaff().getFullName() : null)
                 .counterLabel(t.getCounterLabel())
-                .providerId(t.getProvider() != null ? t.getProvider().getId() : null)
-                .providerName(t.getProvider() != null ? t.getProvider().getFullName() : null)
                 .issuedAt(t.getIssuedAt())
                 .calledAt(t.getCalledAt())
                 .servedAt(t.getServedAt())
@@ -419,9 +427,10 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             return null;
         }
         if ("TICKET_CALLED".equals(eventType) || "TICKET_RECALLED".equals(eventType)) {
+            // Never announce staff names; fall back to a generic public label.
             String desk = (ticket.getCounterLabel() != null && !ticket.getCounterLabel().isBlank())
                     ? ticket.getCounterLabel()
-                    : (ticket.getCounterStaff() != null ? ticket.getCounterStaff().getFullName() : "tiếp nhận");
+                    : "quầy tiếp nhận";
             return String.format("Mời quý khách số %s đến %s để làm thủ tục tiếp nhận.", ticket.getTicketCode(), desk);
         }
         return null;

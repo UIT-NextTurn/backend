@@ -39,6 +39,24 @@ public final class SseSubscriptionHelper {
     }
 
     /**
+     * Chooses the reset reason for a subscription. A known work-date rollover wins; otherwise a
+     * delivery gap recorded by the fan-out executor forces one explicit {@code REPLAY_GAP} snapshot.
+     */
+    public static SseResetReason resolveResetReason(
+            SseCoalescingExecutor deliveryExecutor,
+            Object channelKey,
+            SseResetReason preferredReason
+    ) {
+        if (preferredReason != null) {
+            return preferredReason;
+        }
+        if (deliveryExecutor != null && deliveryExecutor.hasUnresolvedGap(channelKey)) {
+            return SseResetReason.REPLAY_GAP;
+        }
+        return null;
+    }
+
+    /**
      * Executes a full SSE subscribe cycle (contiguous replay or snapshot + concurrent catch-up drain).
      *
      * @param emitter          newly created emitter for the subscriber
