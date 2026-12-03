@@ -3,9 +3,12 @@ package com.nextturn.infrastructure.security.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.nextturn.constant.DashboardEndpointConstant;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
+import com.nextturn.infrastructure.security.filter.DashboardStreamOriginValidator;
+import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
 import com.nextturn.infrastructure.security.filter.DashboardStreamTokenFilter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationConverter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakProperties;
@@ -19,6 +22,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
@@ -59,6 +63,7 @@ public class SecurityConfig implements WebMvcConfigurer {
     private final CurrentUserArgumentResolver currentUserArgumentResolver;
     private final TenantContextFilter tenantContextFilter;
     private DashboardStreamTokenFilter dashboardStreamTokenFilter;
+    private DashboardStreamSessionFilter dashboardStreamSessionFilter;
     private ObjectMapper objectMapper;
 
     public SecurityConfig(KeycloakJwtAuthenticationConverter keycloakJwtAuthenticationConverter,
@@ -73,6 +78,11 @@ public class SecurityConfig implements WebMvcConfigurer {
     @Autowired(required = false)
     public void setDashboardStreamTokenFilter(DashboardStreamTokenFilter dashboardStreamTokenFilter) {
         this.dashboardStreamTokenFilter = dashboardStreamTokenFilter;
+    }
+
+    @Autowired(required = false)
+    public void setDashboardStreamSessionFilter(DashboardStreamSessionFilter dashboardStreamSessionFilter) {
+        this.dashboardStreamSessionFilter = dashboardStreamSessionFilter;
     }
 
     @Autowired(required = false)
@@ -99,6 +109,16 @@ public class SecurityConfig implements WebMvcConfigurer {
             DashboardStreamTokenFilter filter
     ) {
         FilterRegistrationBean<DashboardStreamTokenFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    @ConditionalOnBean(DashboardStreamSessionFilter.class)
+    public FilterRegistrationBean<DashboardStreamSessionFilter> dashboardStreamSessionFilterRegistration(
+            DashboardStreamSessionFilter filter
+    ) {
+        FilterRegistrationBean<DashboardStreamSessionFilter> registration = new FilterRegistrationBean<>(filter);
         registration.setEnabled(false);
         return registration;
     }
@@ -183,6 +203,9 @@ public class SecurityConfig implements WebMvcConfigurer {
         if (dashboardStreamTokenFilter != null) {
             http.addFilterBefore(dashboardStreamTokenFilter, BearerTokenAuthenticationFilter.class);
         }
+        if (dashboardStreamSessionFilter != null) {
+            http.addFilterBefore(dashboardStreamSessionFilter, DashboardStreamTokenFilter.class);
+        }
 
         return http.build();
     }
@@ -262,5 +285,27 @@ public class SecurityConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SseResponseHeadersInterceptor())
                 .addPathPatterns(SseResponseHeadersInterceptor.SSE_STREAM_PATH_PATTERNS);
+    }
+
+    /**
+     * Registers the browser-origin guard with the highest precedence. Spring Security's
+     * {@code addFilterBefore(..., CorsFilter.class)} insert point is unreliable when CORS is contributed by
+     * MVC/Spring Security internals, and the origin guard must answer <em>before</em> CORS so a disallowed
+     * Origin gets the standard JSON envelope rather than CORS's plain-text {@code "Invalid CORS request"}.
+     */
+    @Bean
+    @ConditionalOnBean(DashboardStreamOriginValidator.class)
+    public FilterRegistrationBean<DashboardStreamOriginValidator> dashboardStreamOriginGuardRegistration(
+            DashboardStreamOriginValidator filter
+    ) {
+        FilterRegistrationBean<DashboardStreamOriginValidator> registration = new FilterRegistrationBean<>(filter);
+        registration.addUrlPatterns(
+                DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM,
+                DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM,
+                DashboardEndpointConstant.TENANT_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION,
+                DashboardEndpointConstant.CENTRAL_DASHBOARD_BASE + DashboardEndpointConstant.OVERVIEW_STREAM_SESSION
+        );
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return registration;
     }
 }

@@ -1,25 +1,183 @@
 package com.nextturn.controller;
 
 import com.nextturn.constant.TenantHeaderConstant;
+import com.nextturn.dto.BaseResponse;
+import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
+import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
+import com.nextturn.exception.AppException;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
+import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
+import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
+import com.nextturn.infrastructure.security.filter.StreamSessionCookie;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
+import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.service.dashboard.DashboardStreamSessionService;
+import com.nextturn.service.dashboard.DashboardStreamTokenService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Abstract base controller providing cross-cutting helper methods for multi-tenant context binding,
- * header-to-parameter synchronization validation, and authenticated principal resolution
+ * header-to-parameter synchronization validation, authenticated principal resolution, and issuance or
+ * revocation of the browser {@code nt_stream_session} Dashboard SSE cookie
  * (*lớp điều khiển cơ sở cung cấp các hàm dùng chung cho ngữ cảnh đa tổ chức và xác thực*).
  */
 public abstract class BaseController {
 
     private static final Logger log = LoggerFactory.getLogger(BaseController.class);
+
+    /**
+     * Forces the {@code Secure} attribute on {@code nt_stream_session} cookies (TLS is auto-detected too).
+     */
+    @Value("${nextturn.sse.stream-session.cookie-secure:false}")
+    private boolean cookieSecure;
+
+    private DashboardStreamSessionService streamSessionService;
+    private DashboardStreamSessionFilter streamSessionFilter;
+
+    @Autowired(required = false)
+    public void setStreamSessionService(DashboardStreamSessionService streamSessionService) {
+        this.streamSessionService = streamSessionService;
+    }
+
+    @Autowired(required = false)
+    public void setStreamSessionFilter(DashboardStreamSessionFilter streamSessionFilter) {
+        this.streamSessionFilter = streamSessionFilter;
+    }
+
+    /**
+     * Issues an {@code nt_stream_session} cookie bound to the caller's identity and scope.
+     * <p>
+     * Authentication is normally a Bearer JWT. When a single-use bootstrap {@code streamToken} is
+     * supplied (body field or {@code ?streamToken=...}) it is consumed instead, which is how a plain
+     * browser can obtain the cookie after the initial bootstrap step.
+     *
+     * @param scope          cookie scope (tenant or platform)
+     * @param currentUser    resolved caller, may be {@code null} when only a bootstrap token is given
+     * @param authentication current authentication (authorities), may be {@code null}
+     * @param body           optional request body carrying a bootstrap token
+     * @param request        current HTTP request
+     * @param response       current HTTP response
+     */
+    protected ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> issueStreamSession(
+            StreamSessionCookie scope,
+            AuthenticatedUser currentUser,
+            Authentication authentication,
+            DashboardStreamSessionRequest body,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        if (streamSessionService == null) {
+            throw new AppException(SystemErrorCode.INTERNAL_ERROR, "Dashboard stream sessions are not available");
+        }
+
+        DashboardStreamTokenService.StreamScope streamScope = toTokenScope(scope);
+        Optional<DashboardStreamTokenService.ConsumedStreamPrincipal> bootstrap = streamSessionFilter != null
+                ? streamSessionFilter.consumeBootstrapToken(request, body != null ? body.streamToken() : null, streamScope)
+                : Optional.empty();
+
+        String userId;
+        String email;
+        String tenantCode = null;
+        List<String> authorities;
+
+        if (bootstrap.isPresent()) {
+            DashboardStreamTokenService.ConsumedStreamPrincipal principal = bootstrap.get();
+            userId = principal.userId();
+            email = principal.email();
+            tenantCode = principal.tenantCode();
+            authorities = principal.authorities();
+        } else {
+            if (currentUser == null && authentication == null) {
+                throw new AppException(SystemErrorCode.UNAUTHORIZED);
+            }
+            userId = currentUser != null ? currentUser.userId() : authentication.getName();
+            email = currentUser != null ? currentUser.email() : null;
+            authorities = authentication != null
+                    ? authentication.getAuthorities().stream().map(GrantedAuthority::getAuthority).toList()
+                    : List.of();
+            if (scope.scope() == DashboardStreamTokenService.StreamScope.TENANT_DASHBOARD) {
+                tenantCode = TenantContextHolder.getTenantCode();
+                if (tenantCode == null && currentUser != null) {
+                    tenantCode = currentUser.tenantId();
+                }
+            }
+        }
+
+        DashboardStreamSessionService.IssuedSession issued = streamSessionService.issueSession(
+                userId, email, tenantCode, streamScope, authorities);
+
+        scope.writeCookie(request, response, issued.sessionId(), issued.expiresInSeconds(), cookieSecure);
+        LogContract.info(log, LogDomain.SECURITY, "sse_stream_session_cookie_issued")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(tenantCode)
+                .field("scope", streamScope.name())
+                .emit();
+
+        DashboardStreamSessionResponse payload = DashboardStreamSessionResponse.builder()
+                .expiresInSeconds(issued.expiresInSeconds())
+                .expiresAt(LocalDateTime.ofInstant(issued.expiresAt(), ZoneId.systemDefault()))
+                .scope(streamScope.name())
+                .streamUrl(streamUrl(streamScope))
+                .cookieName(scope.cookieName())
+                .build();
+        return ResponseEntity.ok(BaseResponse.ok("Đã tạo phiên kết nối SSE Dashboard", payload));
+    }
+
+    /**
+     * Revokes the {@code nt_stream_session} session presented on the request and clears the cookie.
+     *
+     * @param scope    cookie scope (tenant or platform)
+     * @param request  current HTTP request
+     * @param response current HTTP response
+     */
+    protected ResponseEntity<BaseResponse<Void>> revokeStreamSession(
+            StreamSessionCookie scope,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        String sessionId = scope.readSessionId(request);
+        if (sessionId != null && streamSessionService != null) {
+            streamSessionService.revokeSession(sessionId);
+        }
+        scope.clearCookie(request, response);
+        return ResponseEntity.ok(BaseResponse.ok("Đã thu hồi phiên kết nối SSE Dashboard"));
+    }
+
+    /**
+     * Resolves the currently authenticated user.
+     */
+    protected AuthenticatedUser currentUser() {
+        return SecurityContextHelper.resolveCurrentUser().orElse(null);
+    }
+
+    private static DashboardStreamTokenService.StreamScope toTokenScope(StreamSessionCookie scope) {
+        return scope.scope();
+    }
+
+    private static String streamUrl(DashboardStreamTokenService.StreamScope streamScope) {
+        return streamScope == DashboardStreamTokenService.StreamScope.TENANT_DASHBOARD
+                ? "/api/v1/dashboard/overview/stream"
+                : "/api/v1/central/dashboard/overview/stream";
+    }
 
     /**
      * Resolves the effective tenant code from HTTP header ({@code X-Tenant-Code}) or query parameter

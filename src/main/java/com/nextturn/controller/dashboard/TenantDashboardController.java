@@ -5,6 +5,8 @@ import com.nextturn.constant.TenantHeaderConstant;
 import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.dashboard.CancellationNoShowAnalyticsResponse;
+import com.nextturn.dto.dashboard.DashboardStreamSessionRequest;
+import com.nextturn.dto.dashboard.DashboardStreamSessionResponse;
 import com.nextturn.dto.dashboard.DashboardStreamTokenResponse;
 import com.nextturn.dto.dashboard.FeedbackTrendAnalyticsResponse;
 import com.nextturn.dto.dashboard.ServicePerformanceAnalyticsResponse;
@@ -13,6 +15,7 @@ import com.nextturn.enums.DashboardDatePreset;
 import com.nextturn.enums.DashboardExportFormat;
 import com.nextturn.infrastructure.security.annotation.CurrentUser;
 import com.nextturn.infrastructure.security.annotation.RequireTenantAdmin;
+import com.nextturn.infrastructure.security.filter.StreamSessionCookie;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.service.dashboard.DashboardExportService;
 import com.nextturn.service.dashboard.DashboardExportService.ExportedReportFile;
@@ -23,14 +26,19 @@ import com.nextturn.service.dashboard.TenantDashboardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -121,6 +129,42 @@ public class TenantDashboardController extends BaseController {
         return effectiveCursor != null
                 ? sseBroadcaster.subscribeTenantOverview(tenantCode, effectiveCursor)
                 : sseBroadcaster.subscribeTenantOverview(tenantCode);
+    }
+
+    @PostMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
+    @Operation(
+            summary = "Tạo phiên kết nối SSE Dashboard bằng cookie HttpOnly",
+            description = "Issues an opaque nt_stream_session cookie (HttpOnly, SameSite=Lax) bound to the caller so browser EventSource can open the Dashboard stream without an Authorization header. Requires a Bearer JWT or a single-use bootstrap streamToken."
+    )
+    public ResponseEntity<BaseResponse<DashboardStreamSessionResponse>> createOverviewStreamSession(
+            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
+            @Valid @RequestBody(required = false) DashboardStreamSessionRequest body,
+            @CurrentUser AuthenticatedUser currentUser,
+            Authentication authentication,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        String tenantCode = ensureTenantContext(headerTenantCode);
+        return issueStreamSession(
+                StreamSessionCookie.TENANT,
+                currentUser,
+                authentication,
+                body,
+                request,
+                response
+        );
+    }
+
+    @DeleteMapping(DashboardEndpointConstant.OVERVIEW_STREAM_SESSION)
+    @Operation(
+            summary = "Thu hồi phiên kết nối SSE Dashboard và xóa cookie",
+            description = "Revokes the nt_stream_session session bound to the caller and clears the cookie (Max-Age=0)."
+    )
+    public ResponseEntity<BaseResponse<Void>> revokeOverviewStreamSession(
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        return revokeStreamSession(StreamSessionCookie.TENANT, request, response);
     }
 
     @GetMapping(DashboardEndpointConstant.CANCELLATIONS_NOSHOWS)

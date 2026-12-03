@@ -1,0 +1,316 @@
+package com.nextturn.controller.dashboard;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nextturn.config.CorsConfig;
+import com.nextturn.config.RestClientConfig;
+import com.nextturn.config.ScalarConfig;
+import com.nextturn.exception.GlobalExceptionHandler;
+import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
+import com.nextturn.infrastructure.security.TestSecurityConfig;
+import com.nextturn.infrastructure.security.config.SecurityConfig;
+import com.nextturn.infrastructure.security.filter.DashboardStreamSessionFilter;
+import com.nextturn.infrastructure.security.filter.DashboardStreamTokenFilter;
+import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationConverter;
+import com.nextturn.infrastructure.security.keycloak.KeycloakJwtGrantedAuthoritiesConverter;
+import com.nextturn.infrastructure.security.principal.CurrentUserArgumentResolver;
+import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.service.dashboard.DashboardExportService;
+import com.nextturn.service.dashboard.DashboardSseBroadcaster;
+import com.nextturn.service.dashboard.PlatformDashboardService;
+import com.nextturn.service.dashboard.TenantDashboardService;
+import com.nextturn.service.dashboard.impl.DashboardStreamSessionServiceImpl;
+import com.nextturn.service.dashboard.impl.DashboardStreamTokenServiceImpl;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Verifies Ticket 3B: browser Dashboard SSE authentication through the opaque {@code nt_stream_session}
+ * cookie issued by {@code POST .../overview/stream-session}.
+ */
+@WebMvcTest(controllers = {TenantDashboardController.class, PlatformDashboardController.class})
+@EnableMethodSecurity(prePostEnabled = true)
+@Import({
+        ScalarConfig.class,
+        RestClientConfig.class,
+        SecurityConfig.class,
+        TestSecurityConfig.class,
+        CorsConfig.class,
+        TenantContextFilter.class,
+        DashboardStreamTokenFilter.class,
+        DashboardStreamSessionFilter.class,
+        DashboardStreamTokenServiceImpl.class,
+        DashboardStreamSessionServiceImpl.class,
+        KeycloakJwtAuthenticationConverter.class,
+        KeycloakJwtGrantedAuthoritiesConverter.class,
+        CurrentUserArgumentResolver.class,
+        SecurityContextHelper.class,
+        GlobalExceptionHandler.class
+})
+class DashboardStreamSessionAuthTest {
+
+    private static final String TENANT_CODE = "clinic-alpha";
+    private static final String ALLOWED_ORIGIN = "http://localhost:3000";
+    private static final String SESSION_COOKIE = "nt_stream_session";
+    private static final String TENANT_STREAM_URL = "/api/v1/dashboard/overview/stream";
+    private static final String TENANT_SESSION_URL = "/api/v1/dashboard/overview/stream-session";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private KeycloakJwtAuthenticationConverter authenticationConverter;
+
+    @MockitoBean
+    private TenantDashboardService tenantDashboardService;
+
+    @MockitoBean
+    private DashboardExportService exportService;
+
+    @MockitoBean
+    private PlatformDashboardService platformDashboardService;
+
+    @MockitoBean
+    private DashboardSseBroadcaster sseBroadcaster;
+
+    private AbstractAuthenticationToken authWithRole(String role, String tenantCode) {
+        Jwt.Builder builder = Jwt.withTokenValue("mock-jwt-" + role)
+                .header("alg", "RS256")
+                .subject("user-" + role)
+                .claim("email", role.toLowerCase() + "@nextturn.vn")
+                .claim("resource_access", Map.of("nextturn-backend", Map.of("roles", List.of(role))))
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600));
+        if (tenantCode != null) {
+            builder.claim("tenant_code", tenantCode);
+        }
+        return authenticationConverter.convert(builder.build());
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: mints a long-lived HttpOnly SameSite=Lax nt_stream_session cookie bound to the tenant admin")
+    void streamSession_SetsHttpOnlySameSiteLaxCookie() throws Exception {
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.expiresInSeconds").value(28800))
+                .andExpect(jsonPath("$.data.scope").value("TENANT_DASHBOARD"))
+                .andExpect(jsonPath("$.data.streamUrl").value(TENANT_STREAM_URL))
+                .andExpect(jsonPath("$.data.sessionId").doesNotExist())
+                .andExpect(cookie().exists(SESSION_COOKIE))
+                .andExpect(cookie().httpOnly(SESSION_COOKIE, true))
+                .andExpect(cookie().sameSite(SESSION_COOKIE, "Lax"))
+                .andExpect(cookie().path(SESSION_COOKIE, "/api/v1/dashboard"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: browser EventSource opens the Dashboard stream with only the nt_stream_session cookie")
+    void stream_AuthenticatesWithSessionCookieOnly() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-origin")
+                        .header("Accept", "text/event-stream"))
+                .andExpect(status().isOk());
+
+        verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: a single-use bootstrap streamToken still opens the stream via its own filter")
+    void stream_AcceptsBootstrapTokenWithoutBearer() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+
+        String bootstrap = mintBootstrapToken();
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .param("streamToken", bootstrap))
+                .andExpect(status().isOk());
+
+        verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: Sec-Fetch-Site: cross-site is rejected with a 403 JSON envelope on SSE and on session minting")
+    void crossSite_IsRejectedWithForbiddenJson() throws Exception {
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "cross-site")
+                        .header(HttpHeaders.ACCEPT, "text/event-stream"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errorCode").value("SYS_009"));
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "cross-site"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("SYS_009"))
+                .andExpect(cookie().doesNotExist(SESSION_COOKIE));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: an Origin outside cors.allowed-origin-patterns is rejected with a 403 JSON envelope")
+    void disallowedOrigin_IsRejectedWithForbiddenJson() throws Exception {
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-site")
+                        .header(HttpHeaders.ORIGIN, "https://evil.example.com"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errorCode").value("SYS_009"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: cross-site is rejected even when the attacker page targets the bootstrap POST with a query token")
+    void crossSite_BootstrapPost_IsRejected() throws Exception {
+        String bootstrap = mintBootstrapToken();
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .param("streamToken", bootstrap)
+                        .header("Sec-Fetch-Site", "cross-site"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("SYS_009"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: DELETE .../stream-session revokes the session and clears the cookie; reconnecting fails with AUTH_023")
+    void deleteSession_RevokesAndClearsCookieThenRejectsWithSessionRevoked() throws Exception {
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(delete(TENANT_SESSION_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk())
+                .andExpect(cookie().maxAge(SESSION_COOKIE, 0));
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errorCode").value("AUTH_023"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: revokeSession(sessionId) on the service rejects the next connect with AUTH_023")
+    void serviceRevokeSession_RejectsNextConnectWithSessionRevoked() throws Exception {
+        String sessionId = mintSessionCookie();
+        streamSessionService.revokeSession(sessionId);
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_023"));
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: revokeAllForUser(userId) rejects every session of that user with AUTH_023")
+    void serviceRevokeAllForUser_RejectsAllSessionsOfUser() throws Exception {
+        String firstSession = mintSessionCookie();
+        String secondSession = mintSessionCookie();
+        // Sessions stay resolvable long enough for the filter to recover the revoked user id.
+        streamSessionService.revokeAllForUser("user-TENANT_ADMIN");
+
+        for (String sessionId : List.of(firstSession, secondSession)) {
+            mockMvc.perform(get(TENANT_STREAM_URL)
+                            .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                            .header("Sec-Fetch-Site", "same-origin"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.errorCode").value("AUTH_023"));
+        }
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: non-browser Bearer JWT clients keep working with no Origin, Sec-Fetch-Site, or cookie")
+    void bearerJwt_WorksWithoutBrowserHeaders() throws Exception {
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.complete();
+        when(sseBroadcaster.subscribeTenantOverview(TENANT_CODE)).thenReturn(emitter);
+
+        mockMvc.perform(get(TENANT_STREAM_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
+                .andExpect(status().isOk());
+
+        verify(sseBroadcaster).subscribeTenantOverview(TENANT_CODE);
+    }
+
+    @Test
+    @DisplayName("Ticket 3B: a tenant-scoped session cookie cannot open the platform stream and is cleared")
+    void tenantSessionCookie_CannotOpenPlatformStream() throws Exception {
+        String sessionId = mintSessionCookie();
+
+        mockMvc.perform(get("/api/v1/central/dashboard/overview/stream")
+                        .cookie(new Cookie(SESSION_COOKIE, sessionId))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(cookie().maxAge(SESSION_COOKIE, 0));
+    }
+
+    private String mintBootstrapToken() throws Exception {
+        MvcResult mint = mockMvc.perform(post("/api/v1/dashboard/overview/stream-token")
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(mint.getResponse().getContentAsString())
+                .path("data").path("streamToken").asText();
+    }
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private com.nextturn.service.dashboard.DashboardStreamSessionService streamSessionService;
+
+    private String mintSessionCookie() throws Exception {
+        MvcResult mint = mockMvc.perform(post(TENANT_SESSION_URL)
+                        .with(authentication(authWithRole("TENANT_ADMIN", TENANT_CODE)))
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie cookie = mint.getResponse().getCookie(SESSION_COOKIE);
+        assertThat(cookie).isNotNull();
+        assertThat(cookie.getValue()).isNotBlank();
+        return cookie.getValue();
+    }
+}

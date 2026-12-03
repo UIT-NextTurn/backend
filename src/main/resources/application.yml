@@ -131,6 +131,11 @@ nextturn:
       await-timeout-ms: ${SSE_HEARTBEAT_AWAIT_TIMEOUT_MS:5000}
     stream-token:
       ttl-seconds: ${SSE_STREAM_TOKEN_TTL_SECONDS:30}
+    stream-session:
+      # Opaque nt_stream_session cookie lifetime (revocable, stored in Valkey).
+      ttl-seconds: ${SSE_STREAM_SESSION_TTL_SECONDS:28800}
+      # Force the Secure cookie attribute even behind a plain-HTTP local reverse proxy (TLS is auto-detected).
+      cookie-secure: ${SSE_STREAM_SESSION_COOKIE_SECURE:false}
     limits:
       max-subscribers-per-tenant: ${SSE_MAX_SUBSCRIBERS_PER_TENANT:1000}
       max-platform-subscribers: ${SSE_MAX_PLATFORM_SUBSCRIBERS:200}

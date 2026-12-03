@@ -346,4 +346,29 @@ public final class ValkeyKeyConstant {
     public static String sseRateLimitIpKey(String clientIp) {
         return SSE_RATE_LIMIT_IP_PREFIX + (clientIp != null ? clientIp.trim() : "");
     }
+
+    /**
+     * Key prefix for opaque browser Dashboard SSE session identifiers stored behind the
+     * {@code nt_stream_session} cookie (bounded TTL, revocable).
+     */
+    public static final String SSE_STREAM_SESSION_PREFIX = "nextturn:sse:stream-session:";
+
+    /**
+     * Key prefix marking that every Dashboard SSE session of a user has been revoked.
+     */
+    public static final String SSE_REVOKED_USER_PREFIX = "nextturn:sse:revoked-user:";
+
+    /**
+     * Formats the Redis key for an opaque Dashboard SSE session identifier.
+     */
+    public static String sseStreamSessionKey(String sessionId) {
+        return SSE_STREAM_SESSION_PREFIX + (sessionId != null ? sessionId.trim() : "");
+    }
+
+    /**
+     * Formats the Redis key carrying the revoked-user marker for a Dashboard SSE user.
+     */
+    public static String sseRevokedUserKey(String userId) {
+        return SSE_REVOKED_USER_PREFIX + (userId != null ? userId.trim() : "");
+    }
 }
