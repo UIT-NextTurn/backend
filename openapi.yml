@@ -3162,14 +3162,50 @@ paths:
         required: true
         schema:
           type: string
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: Standard SSE resume cursor. Takes precedence over the lastEventId query parameter.
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        required: false
+        description: Fallback SSE resume cursor for clients that cannot set the Last-Event-ID header.
+        schema:
+          type: string
       responses:
         '200':
           description: OK
+          headers:
+            Cache-Control:
+              description: Streaming responses must not be cached or transformed by proxies
+              schema:
+                type: string
+                example: no-cache, no-transform
+            X-Accel-Buffering:
+              description: Disables proxy buffering so SSE frames flush immediately
+              schema:
+                type: string
+                example: 'no'
           content:
             text/event-stream:
               schema:
                 type: string
                 description: Server-Sent Events (SSE) real-time event stream
+        '204':
+          description: No Content - the ticket is already in a terminal state (COMPLETED or NO_SHOW), so no live stream is opened
+        '429':
+          description: Too many concurrent SSE connections for this tenant or client
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying the stream connection
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseVoid'
 
   # ============================================================================
   # 17. Tenant Queue Tickets (TenantTicketController)
@@ -3430,14 +3466,48 @@ paths:
       parameters:
       - $ref: '#/components/parameters/OptionalTenantCodeHeader'
       - $ref: '#/components/parameters/OptionalTenantCodeQuery'
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: Standard SSE resume cursor. Takes precedence over the lastEventId query parameter.
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        required: false
+        description: Fallback SSE resume cursor for clients that cannot set the Last-Event-ID header.
+        schema:
+          type: string
       responses:
         '200':
           description: OK
+          headers:
+            Cache-Control:
+              description: Streaming responses must not be cached or transformed by proxies
+              schema:
+                type: string
+                example: no-cache, no-transform
+            X-Accel-Buffering:
+              description: Disables proxy buffering so SSE frames flush immediately
+              schema:
+                type: string
+                example: 'no'
           content:
             text/event-stream:
               schema:
                 type: string
                 description: Server-Sent Events (SSE) real-time event stream
+        '429':
+          description: Too many concurrent SSE connections for this tenant or client
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying the stream connection
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseVoid'
 
   # ============================================================================
   # 20. Tenant Notifications (TenantNotificationController)
@@ -3995,16 +4065,176 @@ paths:
       summary: Kênh SSE đồng bộ chỉ số Dashboard thời gian thực (REQ-DASHBOARD-01)
       security:
       - bearerAuth: []
+      - nt_stream_session: []
       parameters:
       - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: Standard SSE resume cursor. Takes precedence over the lastEventId query parameter.
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        required: false
+        description: Fallback SSE resume cursor for clients that cannot set the Last-Event-ID header.
+        schema:
+          type: string
       responses:
         '200':
           description: OK
+          headers:
+            Cache-Control:
+              description: Streaming responses must not be cached or transformed by proxies
+              schema:
+                type: string
+                example: no-cache, no-transform
+            X-Accel-Buffering:
+              description: Disables proxy buffering so SSE frames flush immediately
+              schema:
+                type: string
+                example: 'no'
           content:
             text/event-stream:
               schema:
                 type: string
                 description: Server-Sent Events (SSE) real-time event stream
+        '429':
+          description: Too many concurrent SSE connections for this tenant or client
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying the stream connection
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseVoid'
+  /api/v1/dashboard/overview/stream-token:
+    post:
+      tags:
+      - Tenant Operations Dashboard
+      operationId: createOverviewStreamToken
+      summary: Cấp token ngắn hạn dùng một lần để mở luồng SSE Dashboard
+      description: Mints an opaque 30-second single-use streamToken bound to the caller and tenant scope so browser EventSource can connect without an Authorization header.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      responses:
+        '200':
+          description: Stream token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      streamToken:
+                        type: string
+                      expiresInSeconds:
+                        type: integer
+                        format: int64
+                        example: 30
+                      expiresAt:
+                        type: string
+                        format: date-time
+                      scope:
+                        type: string
+                        example: TENANT_DASHBOARD
+                      streamUrl:
+                        type: string
+        '401':
+          description: Missing or invalid Bearer token
+        '403':
+          description: Caller is not allowed to open this tenant dashboard stream
+        '429':
+          description: Stream token issuance rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+  /api/v1/dashboard/overview/stream-session:
+    post:
+      tags:
+      - Tenant Operations Dashboard
+      operationId: createOverviewStreamSession
+      summary: Tạo phiên kết nối SSE Dashboard bằng cookie HttpOnly
+      description: Issues an opaque HttpOnly nt_stream_session cookie bound to the caller so browser EventSource can open the Dashboard stream without an Authorization header.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                streamToken:
+                  type: string
+                  maxLength: 256
+                  description: Optional single-use bootstrap stream token
+      responses:
+        '204':
+          description: Stream session cookie issued
+          headers:
+            Cache-Control:
+              description: Session responses must never be cached
+              schema:
+                type: string
+                example: no-store
+            Set-Cookie:
+              description: HttpOnly nt_stream_session cookie carrying the opaque session identifier
+              schema:
+                type: string
+                example: nt_stream_session=opaque; Path=/api/v1; Max-Age=36000; HttpOnly; SameSite=Lax
+        '401':
+          description: Missing or invalid Bearer token
+        '403':
+          description: Caller is not allowed to open this tenant dashboard stream
+        '429':
+          description: Stream session issuance rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+    delete:
+      tags:
+      - Tenant Operations Dashboard
+      operationId: revokeOverviewStreamSession
+      summary: Thu hồi phiên kết nối SSE Dashboard và xóa cookie
+      description: Revokes the nt_stream_session session bound to the caller and clears the HttpOnly cookie with Max-Age=0.
+      security:
+      - bearerAuth: []
+      - nt_stream_session: []
+      responses:
+        '204':
+          description: Stream session revoked and nt_stream_session cookie cleared
+          headers:
+            Cache-Control:
+              description: Session responses must never be cached
+              schema:
+                type: string
+                example: no-store
+            Set-Cookie:
+              description: Cleared HttpOnly nt_stream_session cookie
+              schema:
+                type: string
+                example: nt_stream_session=; Path=/api/v1; Max-Age=0; HttpOnly; SameSite=Lax
+        '401':
+          description: Missing or invalid Bearer token or expired stream session
+        '403':
+          description: Caller is not allowed to revoke this tenant dashboard stream
 
   # ============================================================================
   # 24. Central Platform Monitoring (PlatformDashboardController)
@@ -4040,14 +4270,171 @@ paths:
       summary: Kênh SSE đồng bộ chỉ số giám sát toàn nền tảng (REQ-DASHBOARD-05)
       security:
       - bearerAuth: []
+      - nt_stream_session: []
+      parameters:
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: Standard SSE resume cursor. Takes precedence over the lastEventId query parameter.
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        required: false
+        description: Fallback SSE resume cursor for clients that cannot set the Last-Event-ID header.
+        schema:
+          type: string
       responses:
         '200':
           description: OK
+          headers:
+            Cache-Control:
+              description: Streaming responses must not be cached or transformed by proxies
+              schema:
+                type: string
+                example: no-cache, no-transform
+            X-Accel-Buffering:
+              description: Disables proxy buffering so SSE frames flush immediately
+              schema:
+                type: string
+                example: 'no'
           content:
             text/event-stream:
               schema:
                 type: string
                 description: Server-Sent Events (SSE) real-time event stream
+        '429':
+          description: Too many concurrent SSE connections for this tenant or client
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying the stream connection
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseVoid'
+  /api/v1/central/dashboard/overview/stream-token:
+    post:
+      tags:
+      - Central Platform Monitoring
+      operationId: createPlatformOverviewStreamToken
+      summary: Cấp token ngắn hạn dùng một lần để mở luồng SSE giám sát toàn nền tảng
+      description: Mints an opaque 30-second single-use streamToken bound to the caller and PLATFORM_DASHBOARD scope so browser EventSource can connect without an Authorization header.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Stream token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      streamToken:
+                        type: string
+                      expiresInSeconds:
+                        type: integer
+                        format: int64
+                        example: 30
+                      expiresAt:
+                        type: string
+                        format: date-time
+                      scope:
+                        type: string
+                        example: PLATFORM_DASHBOARD
+                      streamUrl:
+                        type: string
+        '401':
+          description: Missing or invalid Bearer token
+        '403':
+          description: Caller is not allowed to open the platform dashboard stream
+        '429':
+          description: Stream token issuance rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+  /api/v1/central/dashboard/overview/stream-session:
+    post:
+      tags:
+      - Central Platform Monitoring
+      operationId: createPlatformOverviewStreamSession
+      summary: Tạo phiên kết nối SSE giám sát toàn nền tảng bằng cookie HttpOnly
+      description: Issues an opaque HttpOnly nt_stream_session cookie bound to the caller so browser EventSource can open the platform stream without an Authorization header.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                streamToken:
+                  type: string
+                  maxLength: 256
+                  description: Optional single-use bootstrap stream token
+      responses:
+        '204':
+          description: Stream session cookie issued
+          headers:
+            Cache-Control:
+              description: Session responses must never be cached
+              schema:
+                type: string
+                example: no-store
+            Set-Cookie:
+              description: HttpOnly nt_stream_session cookie carrying the opaque session identifier
+              schema:
+                type: string
+                example: nt_stream_session=opaque; Path=/api/v1; Max-Age=36000; HttpOnly; SameSite=Lax
+        '401':
+          description: Missing or invalid Bearer token
+        '403':
+          description: Caller is not allowed to open the platform dashboard stream
+        '429':
+          description: Stream session issuance rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+    delete:
+      tags:
+      - Central Platform Monitoring
+      operationId: revokePlatformOverviewStreamSession
+      summary: Thu hồi phiên kết nối SSE giám sát toàn nền tảng và xóa cookie
+      description: Revokes the nt_stream_session session bound to the caller and clears the HttpOnly cookie with Max-Age=0.
+      security:
+      - bearerAuth: []
+      - nt_stream_session: []
+      responses:
+        '204':
+          description: Stream session revoked and nt_stream_session cookie cleared
+          headers:
+            Cache-Control:
+              description: Session responses must never be cached
+              schema:
+                type: string
+                example: no-store
+            Set-Cookie:
+              description: Cleared HttpOnly nt_stream_session cookie
+              schema:
+                type: string
+                example: nt_stream_session=; Path=/api/v1; Max-Age=0; HttpOnly; SameSite=Lax
+        '401':
+          description: Missing or invalid Bearer token or expired stream session
+        '403':
+          description: Caller is not allowed to revoke this platform dashboard stream
   /api/v1/central/dashboard/quotas:
     get:
       tags:
@@ -4090,6 +4477,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Keycloak OIDC JWT Access Token with `ROLE_*` authority claims
+    nt_stream_session:
+      type: apiKey
+      in: cookie
+      name: nt_stream_session
+      description: Short-lived HttpOnly session cookie issued by POST /dashboard/overview/stream-session for browser EventSource Dashboard streams.
 
   parameters:
     RequiredTenantCodeHeader:
