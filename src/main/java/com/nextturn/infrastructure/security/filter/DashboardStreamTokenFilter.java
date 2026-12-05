@@ -1,5 +1,7 @@
 package com.nextturn.infrastructure.security.filter;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nextturn.constant.DashboardEndpointConstant;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
@@ -15,6 +17,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -46,11 +50,19 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
 
     public static final String STREAM_TOKEN_PARAM = "streamToken";
 
+    /** Upper bound for the optional {@code stream-session} JSON body we are willing to buffer. */
+    private static final int MAX_SESSION_BODY_BYTES = 4096;
+
     private final DashboardStreamTokenService streamTokenService;
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    public DashboardStreamTokenFilter(@Autowired(required = false) DashboardStreamTokenService streamTokenService) {
+    public DashboardStreamTokenFilter(
+            @Autowired(required = false) DashboardStreamTokenService streamTokenService,
+            @Autowired(required = false) ObjectMapper objectMapper
+    ) {
         this.streamTokenService = streamTokenService;
+        this.objectMapper = objectMapper != null ? objectMapper : StreamFilterSupport.defaultObjectMapper();
     }
 
     @Override
@@ -59,9 +71,23 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain
     ) throws ServletException, IOException {
+        HttpServletRequest effectiveRequest = request;
+
         if (streamTokenService != null && isEligibleRequest(request)) {
             StreamScope expectedScope = resolveExpectedScope(request);
             String rawToken = request.getParameter(STREAM_TOKEN_PARAM);
+
+            // Browser bootstrap calls may send the single-use token in a JSON body instead of the
+            // query string. Buffer that body so the controller can still deserialize it afterwards.
+            if (expectedScope != null
+                    && (rawToken == null || rawToken.isBlank())
+                    && isJsonSessionPost(request)) {
+                BodyToken bodyToken = readBodyToken(request);
+                if (bodyToken != null) {
+                    effectiveRequest = bodyToken.request();
+                    rawToken = bodyToken.token();
+                }
+            }
 
             if (expectedScope != null && rawToken != null && !rawToken.isBlank()) {
                 Optional<ConsumedStreamPrincipal> consumedOpt = streamTokenService.consumeToken(
@@ -86,7 +112,67 @@ public class DashboardStreamTokenFilter extends OncePerRequestFilter {
             }
         }
 
-        filterChain.doFilter(request, response);
+        filterChain.doFilter(effectiveRequest, response);
+    }
+
+    /**
+     * True only for the two session-minting POST routes with a JSON content type. GET stream
+     * handshakes keep using the query parameter so EventSource compatibility is preserved.
+     */
+    private boolean isJsonSessionPost(HttpServletRequest request) {
+        if (!HttpMethod.POST.matches(request.getMethod())) {
+            return false;
+        }
+        String uri = UrlPathHelper.defaultInstance.getRequestUri(request);
+        if (!StreamFilterSupport.TENANT_SESSION_URI.equals(uri)
+                && !StreamFilterSupport.PLATFORM_SESSION_URI.equals(uri)) {
+            return false;
+        }
+        String contentType = request.getContentType();
+        if (contentType == null || contentType.isBlank()) {
+            return false;
+        }
+        try {
+            return MediaType.APPLICATION_JSON.isCompatibleWith(MediaType.parseMediaType(contentType));
+        } catch (InvalidMediaTypeException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Reads the JSON body once, extracts an optional {@code streamToken}, and returns a wrapper that
+     * replays the exact bytes to the controller.
+     */
+    private BodyToken readBodyToken(HttpServletRequest request) {
+        try {
+            byte[] body = request.getInputStream().readNBytes(MAX_SESSION_BODY_BYTES + 1);
+            if (body.length > MAX_SESSION_BODY_BYTES) {
+                return null;
+            }
+            return new BodyToken(new CachedBodyHttpServletRequest(request, body), extractStreamToken(body));
+        } catch (IOException ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "sse_stream_token_body_read")
+                    .outcome(LogOutcome.FAILED)
+                    .field("uri", request.getRequestURI())
+                    .emit();
+            return null;
+        }
+    }
+
+    private String extractStreamToken(byte[] body) {
+        if (body.length == 0) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode tokenNode = root != null ? root.get(STREAM_TOKEN_PARAM) : null;
+            return tokenNode != null && tokenNode.isTextual() ? tokenNode.asText() : null;
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    private record BodyToken(HttpServletRequest request, String token) {
     }
 
     private boolean isEligibleRequest(HttpServletRequest request) {

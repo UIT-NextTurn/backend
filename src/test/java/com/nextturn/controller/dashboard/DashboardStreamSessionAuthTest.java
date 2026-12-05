@@ -491,6 +491,20 @@ class DashboardStreamSessionAuthTest {
     }
 
     @Test
+    @DisplayName("JSON-body streamToken on POST .../stream-session authenticates before SecurityConfig and sets the cookie")
+    void streamSession_BootstrapBodyTokenWithoutBearer_SetsCookie() throws Exception {
+        String bootstrap = mintBootstrapToken();
+
+        mockMvc.perform(post(TENANT_SESSION_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"streamToken\":\"" + bootstrap + "\"}")
+                        .header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().exists(SESSION_COOKIE))
+                .andExpect(cookie().httpOnly(SESSION_COOKIE, true));
+    }
+
+    @Test
     @DisplayName("Review fix: DELETE .../stream-session rejects cross-site Sec-Fetch-Site with 403 JSON SYS_009")
     void deleteSession_CrossSite_IsRejectedWithForbiddenJson() throws Exception {
         String sessionId = mintSessionCookie();

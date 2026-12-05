@@ -43,6 +43,28 @@ class DashboardStreamOriginValidatorTest {
     }
 
     @Test
+    @DisplayName("An allowlisted Origin passes even when the browser reports Sec-Fetch-Site: cross-site")
+    void allowedCrossSiteOrigin_IsAccepted() throws Exception {
+        for (String uri : List.of(
+                "/api/v1/dashboard/overview/stream",
+                "/api/v1/dashboard/overview/stream-session",
+                "/api/v1/central/dashboard/overview/stream-session"
+        )) {
+            String method = uri.endsWith("stream") ? "GET" : "POST";
+            MockHttpServletRequest request = request(method, uri);
+            request.addHeader("Origin", "http://localhost:3000");
+            request.addHeader("Sec-Fetch-Site", "cross-site");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
+
+            guard.doFilter(request, response, chain);
+
+            assertThat(response.getStatus()).isEqualTo(200);
+            verify(chain).doFilter(request, response);
+        }
+    }
+
+    @Test
     @DisplayName("Ticket 3B: a disallowed Origin on the SSE read is refused with a JSON envelope")
     void disallowedOriginStream_IsRefused() throws Exception {
         MockHttpServletRequest request = request("GET", "/api/v1/dashboard/overview/stream");

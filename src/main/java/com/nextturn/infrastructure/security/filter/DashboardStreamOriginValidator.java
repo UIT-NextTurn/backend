@@ -92,14 +92,17 @@ public class DashboardStreamOriginValidator extends OncePerRequestFilter {
      * @return {@code null} when acceptable, otherwise the rejection
      */
     public Rejection check(HttpServletRequest request) {
-        String secFetchSite = request.getHeader(SEC_FETCH_SITE);
-        if ("cross-site".equalsIgnoreCase(secFetchSite)) {
-            return Rejection.crossSite();
-        }
-
+        // An explicitly allowlisted Origin wins even when the browser reports Sec-Fetch-Site:
+        // cross-site. This covers the deployed frontend being served from a different origin
+        // (for example http://localhost:3000 while the API lives on nextturn-dev:8080).
         String origin = request.getHeader(HttpHeaders.ORIGIN);
         if (origin != null && !origin.isBlank()) {
             return isAllowedOrigin(origin.trim()) ? null : Rejection.originNotAllowed(origin.trim());
+        }
+
+        String secFetchSite = request.getHeader(SEC_FETCH_SITE);
+        if ("cross-site".equalsIgnoreCase(secFetchSite)) {
+            return Rejection.crossSite();
         }
 
         // No Origin: only same-origin/same-site browser requests are trustworthy. Non-browser

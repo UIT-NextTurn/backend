@@ -207,6 +207,7 @@ jobs:
               --network nextturn-network \
               -p "${PORT_MAPPING}" \
               --env-file "$ENV_FILE" \
+              -e "CORS_ALLOWED_HEADERS=Origin,Content-Type,Accept,Authorization,X-Requested-With,X-Tenant-Code,X-Tenant-Id,X-Widget-Key,Last-Event-ID" \
               "${REGISTRY}/${IMAGE_NAME}:latest"
 
             echo "==> 6. Verifying backend container status..."
