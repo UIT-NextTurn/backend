@@ -2,6 +2,7 @@ package com.nextturn.dto.calendar;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.nextturn.entity.TenantSettings;
+import com.nextturn.enums.SpecialistSelectionMode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -32,6 +33,9 @@ public class CalendarSettingsResponse {
     @Schema(description = "Cut-off hours prior to appointment when self-cancellation is permitted", example = "12")
     private Integer cancellationDeadlineHours;
 
+    @Schema(description = "Whether customers may pick a preferred specialist (NONE or OPTIONAL)", example = "NONE")
+    private SpecialistSelectionMode specialistSelectionMode;
+
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     @Schema(description = "Last settings modification timestamp")
     private LocalDateTime updatedAt;
@@ -45,6 +49,9 @@ public class CalendarSettingsResponse {
                 .minLeadTimeHours(settings.getMinLeadTimeHours())
                 .maxAdvanceBookingDays(settings.getMaxAdvanceBookingDays())
                 .cancellationDeadlineHours(settings.getCancellationDeadlineHours())
+                .specialistSelectionMode(settings.getSpecialistSelectionMode() != null
+                        ? settings.getSpecialistSelectionMode()
+                        : SpecialistSelectionMode.NONE)
                 .updatedAt(settings.getUpdatedAt())
                 .build();
     }

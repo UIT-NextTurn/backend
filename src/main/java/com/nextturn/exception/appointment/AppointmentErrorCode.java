@@ -28,7 +28,9 @@ public enum AppointmentErrorCode implements BaseErrorCode {
     LEAD_TIME_VIOLATED("APPT_012", "Khung giờ này đã quá thời hạn đặt trước tối thiểu (%d giờ) theo quy định của cơ sở. Vui lòng chọn khung giờ khác.", HttpStatus.BAD_REQUEST),
     APPOINTMENT_NOT_CONFIRMED("APPT_013", "Chỉ cuộc hẹn đang ở trạng thái Đã xác nhận (CONFIRMED) mới được phép thay đổi hoặc hủy lịch.", HttpStatus.BAD_REQUEST),
     INVALID_CUSTOMER_INFO("APPT_014", "Thông tin khách hàng đặt lịch không hợp lệ.", HttpStatus.BAD_REQUEST),
-    UNAUTHORIZED_APPOINTMENT_ACCESS("APPT_015", "Bạn không có quyền truy cập hoặc chỉnh sửa cuộc hẹn này.", HttpStatus.FORBIDDEN);
+    UNAUTHORIZED_APPOINTMENT_ACCESS("APPT_015", "Bạn không có quyền truy cập hoặc chỉnh sửa cuộc hẹn này.", HttpStatus.FORBIDDEN),
+    SPECIALIST_SELECTION_DISABLED("APPT_016", "Cơ sở hiện không cho phép khách hàng chọn chuyên viên khi đặt lịch.", HttpStatus.BAD_REQUEST),
+    SPECIALIST_NOT_AVAILABLE("APPT_017", "Chuyên viên được chọn hiện không khả dụng hoặc không có ca trực phù hợp với khung giờ này.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;

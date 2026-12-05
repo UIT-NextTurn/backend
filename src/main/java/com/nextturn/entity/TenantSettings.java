@@ -1,7 +1,10 @@
 package com.nextturn.entity;
 
+import com.nextturn.enums.SpecialistSelectionMode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
@@ -41,6 +44,11 @@ public class TenantSettings {
     @Column(name = "cancellation_deadline_hours", nullable = false)
     @Builder.Default
     private Integer cancellationDeadlineHours = 12;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "specialist_selection_mode", length = 20, nullable = false)
+    @Builder.Default
+    private SpecialistSelectionMode specialistSelectionMode = SpecialistSelectionMode.NONE;
 
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)

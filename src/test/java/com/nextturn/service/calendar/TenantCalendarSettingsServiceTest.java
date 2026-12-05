@@ -3,6 +3,7 @@ package com.nextturn.service.calendar;
 import com.nextturn.dto.calendar.CalendarSettingsRequest;
 import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.entity.TenantSettings;
+import com.nextturn.enums.SpecialistSelectionMode;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.service.calendar.impl.TenantCalendarSettingsServiceImpl;
@@ -140,6 +141,59 @@ class TenantCalendarSettingsServiceTest {
 
         verify(settingsRepository).save(existingSettings);
         verify(tenantCacheService).cacheTenantCalendarSettings(eq(TENANT_CODE), any(CalendarSettingsResponse.class));
+    }
+
+    @Test
+    @DisplayName("updateSettings: persists OPTIONAL specialist selection mode")
+    void updateSettings_PersistsSpecialistSelectionMode() {
+        CalendarSettingsRequest request = CalendarSettingsRequest.builder()
+                .minLeadTimeHours(2)
+                .maxAdvanceBookingDays(30)
+                .cancellationDeadlineHours(12)
+                .specialistSelectionMode("OPTIONAL")
+                .build();
+
+        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(existingSettings));
+        when(settingsRepository.save(any(TenantSettings.class))).thenAnswer(i -> i.getArgument(0));
+
+        CalendarSettingsResponse result = settingsService.updateSettings(request);
+
+        assertThat(result.getSpecialistSelectionMode()).isEqualTo(SpecialistSelectionMode.OPTIONAL);
+        assertThat(existingSettings.getSpecialistSelectionMode()).isEqualTo(SpecialistSelectionMode.OPTIONAL);
+    }
+
+    @Test
+    @DisplayName("updateSettings: omitted specialist selection mode defaults to NONE")
+    void updateSettings_MissingSelectionModeDefaultsToNone() {
+        CalendarSettingsRequest request = CalendarSettingsRequest.builder()
+                .minLeadTimeHours(2)
+                .maxAdvanceBookingDays(30)
+                .cancellationDeadlineHours(12)
+                .build();
+
+        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(existingSettings));
+        when(settingsRepository.save(any(TenantSettings.class))).thenAnswer(i -> i.getArgument(0));
+
+        CalendarSettingsResponse result = settingsService.updateSettings(request);
+
+        assertThat(result.getSpecialistSelectionMode()).isEqualTo(SpecialistSelectionMode.NONE);
+    }
+
+    @Test
+    @DisplayName("getSettings: normalizes a null cached specialist mode to NONE")
+    void getSettings_CachedNullModeNormalizedToNone() {
+        CalendarSettingsResponse cached = CalendarSettingsResponse.builder()
+                .id("settings-cached")
+                .minLeadTimeHours(3)
+                .maxAdvanceBookingDays(21)
+                .cancellationDeadlineHours(8)
+                .build();
+
+        when(tenantCacheService.getCachedTenantCalendarSettings(TENANT_CODE)).thenReturn(cached);
+
+        CalendarSettingsResponse result = settingsService.getSettings();
+
+        assertThat(result.getSpecialistSelectionMode()).isEqualTo(SpecialistSelectionMode.NONE);
     }
 }
 

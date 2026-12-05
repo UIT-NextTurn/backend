@@ -11,8 +11,12 @@ import com.nextturn.entity.CentralGlobalUserAppointment;
 import com.nextturn.entity.CentralTenant;
 import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.SpecialistSelectionMode;
+import com.nextturn.enums.StaffRole;
+import com.nextturn.enums.StaffStatus;
 import com.nextturn.enums.TenantStatus;
 import com.nextturn.enums.TimeSlotStatus;
 import com.nextturn.exception.appointment.AppointmentErrorCode;
@@ -23,7 +27,10 @@ import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.repository.appointment.CentralGlobalUserAppointmentRepository;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.auth.CentralTenantRepository;
+import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
+import com.nextturn.repository.staff.TenantStaffRepository;
+import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.service.appointment.impl.TenantAppointmentServiceImpl;
 import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.calendar.TenantTimeSlotGeneratorService;
@@ -86,6 +93,15 @@ class TenantAppointmentServiceTest {
     @Mock
     private EmailService emailService;
 
+    @Mock
+    private TenantStaffRepository staffRepository;
+
+    @Mock
+    private TenantShiftRepository shiftRepository;
+
+    @Mock
+    private TenantStaffServiceRepository staffServiceRepository;
+
     @InjectMocks
     private TenantAppointmentServiceImpl appointmentService;
 
@@ -96,6 +112,10 @@ class TenantAppointmentServiceTest {
     @BeforeEach
     void setUp() {
         TenantContextHolder.setTenantCode(TENANT_CODE);
+
+        appointmentService.setStaffRepository(staffRepository);
+        appointmentService.setShiftRepository(shiftRepository);
+        appointmentService.setStaffServiceRepository(staffServiceRepository);
 
         tenant = CentralTenant.builder()
                 .id("tenant-uuid-1")
@@ -404,6 +424,133 @@ class TenantAppointmentServiceTest {
         assertThat(history).hasSize(1);
         assertThat(history.get(0).getAppointmentCode()).isEqualTo("APT-20261125-0001");
         assertThat(history.get(0).getTenantName()).isEqualTo("Phòng khám Đa khoa Alpha");
+    }
+
+    private TenantStaff specialist(String roleName) {
+        return TenantStaff.builder()
+                .id("stf-spec-1")
+                .staffCode("STAFF-0007")
+                .fullName("BS. Nguyễn Thị Lan")
+                .email("lan@clinic.vn")
+                .phoneNumber("0909999999")
+                .role(StaffRole.valueOf(roleName))
+                .status(StaffStatus.ACTIVE)
+                .isDeleted(false)
+                .build();
+    }
+
+    private CalendarSettingsResponse specialistSettings(SpecialistSelectionMode mode) {
+        return CalendarSettingsResponse.builder()
+                .minLeadTimeHours(2)
+                .maxAdvanceBookingDays(30)
+                .cancellationDeadlineHours(2)
+                .specialistSelectionMode(mode)
+                .build();
+    }
+
+    private void stubAppointmentCreation() {
+        when(timeSlotRepository.findByIdForUpdate("slot-uuid-1")).thenReturn(Optional.of(heldSlot));
+        when(appointmentRepository.existsBySlotIdAndCustomerPhoneAndStatusIn(eq("slot-uuid-1"), eq("0901234567"), any()))
+                .thenReturn(false);
+        when(appointmentRepository.countByAppointmentCodeStartingWith(anyString())).thenReturn(0L);
+        when(appointmentRepository.existsByAppointmentCodeIgnoreCase(anyString())).thenReturn(false);
+        when(appointmentRepository.save(any(TenantAppointment.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    private CreateAppointmentRequest requestWithProvider(String providerId) {
+        return CreateAppointmentRequest.builder()
+                .slotId("slot-uuid-1")
+                .holdingToken("hold-tok-123")
+                .customerName("Nguyễn Văn Khách")
+                .customerPhone("0901234567")
+                .requestedProviderId(providerId)
+                .build();
+    }
+
+    @Test
+    @DisplayName("Specialist selection: mode NONE rejects a requested provider with APPT_016")
+    void createAppointment_SpecialistSelectionDisabled_ThrowsBadRequest() {
+        when(calendarSettingsService.getSettings()).thenReturn(specialistSettings(SpecialistSelectionMode.NONE));
+        when(timeSlotRepository.findByIdForUpdate("slot-uuid-1")).thenReturn(Optional.of(heldSlot));
+        when(appointmentRepository.existsBySlotIdAndCustomerPhoneAndStatusIn(eq("slot-uuid-1"), eq("0901234567"), any()))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> appointmentService.createAppointment(
+                requestWithProvider("stf-spec-1"), null))
+                .isInstanceOf(AppointmentException.class)
+                .hasFieldOrPropertyWithValue("code", AppointmentErrorCode.SPECIALIST_SELECTION_DISABLED.code());
+        assertThat(AppointmentErrorCode.SPECIALIST_SELECTION_DISABLED.httpStatus().value()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("Specialist selection: mode OPTIONAL persists and returns a valid specialist preference")
+    void createAppointment_ValidRequestedSpecialist_PersistedAndReturned() {
+        when(calendarSettingsService.getSettings()).thenReturn(specialistSettings(SpecialistSelectionMode.OPTIONAL));
+        stubAppointmentCreation();
+        TenantStaff specialist = specialist("SPECIALIST");
+        when(staffRepository.findByIdAndIsDeletedFalse("stf-spec-1")).thenReturn(Optional.of(specialist));
+        when(staffServiceRepository.existsByStaffIdAndServiceId("stf-spec-1", "srv-uuid-1")).thenReturn(true);
+        when(shiftRepository.existsScheduledShiftCoveringSlot(
+                "stf-spec-1", "srv-uuid-1", heldSlot.getWorkDate(), heldSlot.getSlotStart(), heldSlot.getSlotEnd()))
+                .thenReturn(true);
+
+        AppointmentResponse response = appointmentService.createAppointment(
+                requestWithProvider("stf-spec-1"), null);
+
+        assertThat(response.getRequestedProviderId()).isEqualTo("stf-spec-1");
+        assertThat(response.getRequestedProviderCode()).isEqualTo("STAFF-0007");
+        assertThat(response.getRequestedProviderName()).isEqualTo("BS. Nguyễn Thị Lan");
+        assertThat(response.getStatus()).isEqualTo(AppointmentStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("Specialist selection: a non-SPECIALIST role is rejected with APPT_017")
+    void createAppointment_RequestedStaffWrongRole_ThrowsBadRequest() {
+        when(calendarSettingsService.getSettings()).thenReturn(specialistSettings(SpecialistSelectionMode.OPTIONAL));
+        when(timeSlotRepository.findByIdForUpdate("slot-uuid-1")).thenReturn(Optional.of(heldSlot));
+        when(appointmentRepository.existsBySlotIdAndCustomerPhoneAndStatusIn(eq("slot-uuid-1"), eq("0901234567"), any()))
+                .thenReturn(false);
+        when(staffRepository.findByIdAndIsDeletedFalse("stf-spec-1"))
+                .thenReturn(Optional.of(specialist("COUNTER")));
+
+        assertThatThrownBy(() -> appointmentService.createAppointment(
+                requestWithProvider("stf-spec-1"), null))
+                .isInstanceOf(AppointmentException.class)
+                .hasFieldOrPropertyWithValue("code", AppointmentErrorCode.SPECIALIST_NOT_AVAILABLE.code());
+    }
+
+    @Test
+    @DisplayName("Specialist selection: a specialist without a covering shift is rejected with APPT_017")
+    void createAppointment_RequestedSpecialistNotOnShift_ThrowsBadRequest() {
+        when(calendarSettingsService.getSettings()).thenReturn(specialistSettings(SpecialistSelectionMode.OPTIONAL));
+        when(timeSlotRepository.findByIdForUpdate("slot-uuid-1")).thenReturn(Optional.of(heldSlot));
+        when(appointmentRepository.existsBySlotIdAndCustomerPhoneAndStatusIn(eq("slot-uuid-1"), eq("0901234567"), any()))
+                .thenReturn(false);
+        when(staffRepository.findByIdAndIsDeletedFalse("stf-spec-1"))
+                .thenReturn(Optional.of(specialist("SPECIALIST")));
+        when(staffServiceRepository.existsByStaffIdAndServiceId("stf-spec-1", "srv-uuid-1")).thenReturn(true);
+        when(shiftRepository.existsScheduledShiftCoveringSlot(
+                "stf-spec-1", "srv-uuid-1", heldSlot.getWorkDate(), heldSlot.getSlotStart(), heldSlot.getSlotEnd()))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> appointmentService.createAppointment(
+                requestWithProvider("stf-spec-1"), null))
+                .isInstanceOf(AppointmentException.class)
+                .hasFieldOrPropertyWithValue("code", AppointmentErrorCode.SPECIALIST_NOT_AVAILABLE.code());
+        assertThat(AppointmentErrorCode.SPECIALIST_NOT_AVAILABLE.httpStatus().value()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("Specialist selection: omitting requestedProviderId keeps existing booking behavior")
+    void createAppointment_NoRequestedProvider_Unchanged() {
+        when(calendarSettingsService.getSettings()).thenReturn(specialistSettings(SpecialistSelectionMode.OPTIONAL));
+        stubAppointmentCreation();
+
+        AppointmentResponse response = appointmentService.createAppointment(
+                requestWithProvider(null), null);
+
+        assertThat(response.getRequestedProviderId()).isNull();
+        assertThat(response.getStatus()).isEqualTo(AppointmentStatus.CONFIRMED);
     }
 
     private TenantAppointment ownedAppointment(String userId) {

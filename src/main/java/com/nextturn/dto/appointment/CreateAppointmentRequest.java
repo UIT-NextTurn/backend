@@ -48,4 +48,8 @@ public class CreateAppointmentRequest {
     @Size(max = 255, message = "Ghi chú không được vượt quá 255 ký tự")
     @Schema(description = "Optional customer notes (max 255 characters)", example = "Khám định kỳ buổi sáng")
     private String notes;
+
+    @Size(max = 36, message = "Mã chuyên viên yêu cầu không được vượt quá 36 ký tự")
+    @Schema(description = "Optional preferred SPECIALIST staff UUID (only honored when tenant specialist selection is OPTIONAL)")
+    private String requestedProviderId;
 }

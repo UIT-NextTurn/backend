@@ -276,6 +276,62 @@ class TenantQueueCallingServiceTest {
     }
 
     @Test
+    @DisplayName("Specialist preference: serveTicket honors a ticket provider pre-assigned from the appointment")
+    void serveTicket_HonorsAppointmentPreferredProvider() {
+        LocalDate today = LocalDate.now(FIXED_CLOCK);
+        LocalTime nowTime = LocalTime.now(FIXED_CLOCK);
+        TenantQueueTicket calling = TenantQueueTicket.builder()
+                .id("tkt-pref")
+                .ticketCode("A-020")
+                .workDate(today)
+                .service(activeService)
+                .provider(specialistFreeLeastLoaded)
+                .status(TicketStatus.CALLING)
+                .version(1)
+                .build();
+
+        when(ticketRepository.findByIdWithDetails("tkt-pref")).thenReturn(Optional.of(calling));
+        when(shiftRepository.findActiveSpecialistsInShiftForService("srv-001", today, nowTime))
+                .thenReturn(List.of(specialistBusy, specialistFreeLeastLoaded));
+        when(ticketRepository.countServingTicketsGroupedByProvider(today)).thenReturn(List.of());
+
+        TicketResponse result = queueCallingService.serveTicket(
+                "tkt-pref", ServeTicketRequest.builder().expectedVersion(1).build(), caller);
+
+        assertThat(result.getStatus()).isEqualTo(TicketStatus.SERVING);
+        assertThat(result.getProviderId()).isEqualTo("stf-spec-2");
+    }
+
+    @Test
+    @DisplayName("Specialist preference: serveTicket falls back to least-loaded when the preferred provider is unavailable")
+    void serveTicket_PreferredProviderUnavailable_FallsBackToAutoAssignment() {
+        LocalDate today = LocalDate.now(FIXED_CLOCK);
+        LocalTime nowTime = LocalTime.now(FIXED_CLOCK);
+        TenantQueueTicket calling = TenantQueueTicket.builder()
+                .id("tkt-pref-busy")
+                .ticketCode("A-021")
+                .workDate(today)
+                .service(activeService)
+                .provider(specialistBusy)
+                .status(TicketStatus.CALLING)
+                .version(1)
+                .build();
+
+        when(ticketRepository.findByIdWithDetails("tkt-pref-busy")).thenReturn(Optional.of(calling));
+        // Preferred specialist (stf-spec-1) is off-shift; only stf-spec-2 is active.
+        when(shiftRepository.findActiveSpecialistsInShiftForService("srv-001", today, nowTime))
+                .thenReturn(List.of(specialistFreeLeastLoaded));
+        when(ticketRepository.countServingTicketsGroupedByProvider(today)).thenReturn(List.of());
+        when(ticketRepository.countHandledTicketsGroupedByProvider(today)).thenReturn(List.of());
+
+        TicketResponse result = queueCallingService.serveTicket(
+                "tkt-pref-busy", ServeTicketRequest.builder().expectedVersion(1).build(), caller);
+
+        assertThat(result.getStatus()).isEqualTo(TicketStatus.SERVING);
+        assertThat(result.getProviderId()).isEqualTo("stf-spec-2");
+    }
+
+    @Test
     @DisplayName("REQ-QC-03: completeTicket computes actualDuration and autoCompleteOverdueTickets closes >= 1.5x elapsed")
     void completeAndAutoCompleteSafetyNet() {
         LocalDateTime now = LocalDateTime.now(FIXED_CLOCK);
