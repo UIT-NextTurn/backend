@@ -4,9 +4,9 @@
 -- Description: Seed initial platform tenants matching Keycloak Single Realm Organizations (shop-b, spa-a)
 -- Usage:
 --   Run manually against nextturn_master schema:
---     mysql -h localhost -P 3306 -u nextturn -pnextturn_dev_secret nextturn_master < 01_seed_central_tenants.sql
+--     mysql -h localhost -P 3306 -u nextturn -p'Nextturn123!@#' nextturn_master < 01_seed_central_tenants.sql
 --   Or with Docker/Podman:
---     docker exec -i nextturn-mysql mysql -u nextturn -pnextturn_dev_secret nextturn_master < 01_seed_central_tenants.sql
+--     docker exec -i nextturn-mysql mysql -u nextturn -p'Nextturn123!@#' nextturn_master < 01_seed_central_tenants.sql
 -- ==============================================================================
 
 USE `nextturn_master`;

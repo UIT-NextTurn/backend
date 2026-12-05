@@ -26,17 +26,17 @@ Seeds initial records into `central__tenants` for testing tenant authentication 
 
 #### Using Local MySQL CLI:
 ```bash
-mysql -h localhost -P 3306 -u nextturn -pnextturn_dev_secret nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
+mysql -h localhost -P 3306 -u nextturn -p'Nextturn123!@#' nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
 ```
 
 #### Using Docker:
 ```bash
-docker exec -i nextturn-mysql mysql -u nextturn -pnextturn_dev_secret nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
+docker exec -i nextturn-mysql mysql -u nextturn -p'Nextturn123!@#' nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
 ```
 
 #### Using Podman:
 ```bash
-podman exec -i nextturn-mysql mysql -u nextturn -pnextturn_dev_secret nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
+podman exec -i nextturn-mysql mysql -u nextturn -p'Nextturn123!@#' nextturn_master < src/main/resources/db/seed/central/01_seed_central_tenants.sql
 ```
 
 ---
@@ -47,19 +47,19 @@ Seeds sample services, service counters, and staff members into a specific tenan
 
 #### Using Local MySQL CLI:
 ```bash
-mysql -h localhost -P 3306 -u nextturn -pnextturn_dev_secret tenant_shop_b < src/main/resources/db/seed/tenant/01_seed_tenant_sample_data.sql
+mysql -h localhost -P 3306 -u nextturn -p'Nextturn123!@#' tenant_shop-b < src/main/resources/db/seed/tenant/01_seed_tenant_sample_data.sql
 ```
 
 #### Using Docker:
 ```bash
-docker exec -i nextturn-mysql mysql -u nextturn -pnextturn_dev_secret tenant_shop_b < src/main/resources/db/seed/tenant/01_seed_tenant_sample_data.sql
+docker exec -i nextturn-mysql mysql -u nextturn -p'Nextturn123!@#' tenant_shop-b < src/main/resources/db/seed/tenant/01_seed_tenant_sample_data.sql
 ```
 
 ---
 
 ### 3. Using Database GUI Tools (DBeaver, DataGrip, TablePlus, MySQL Workbench)
 
-1. Connect to MySQL (`localhost:3306`, user: `nextturn`, password: `nextturn_dev_secret`).
+1. Connect to MySQL (`localhost:3306`, user: `nextturn`, password: `Nextturn123!@#`).
 2. Open SQL editor.
 3. Select target database (`nextturn_master` for central seeds, or `tenant_<code_name>` for tenant seeds).
 4. Open the SQL file and execute the script.

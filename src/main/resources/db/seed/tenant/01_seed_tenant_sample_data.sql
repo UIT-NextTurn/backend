@@ -3,12 +3,12 @@
 -- Target Schema: tenant_{code} (e.g. tenant_shop_b or tenant_spa_a)
 -- Description: Sample business catalog data (services, counters, staffs)
 -- Usage:
---   Replace `tenant_shop_b` with your target tenant schema name, then run:
---     mysql -h localhost -P 3306 -u nextturn -pnextturn_dev_secret tenant_shop_b < 01_seed_tenant_sample_data.sql
+--   Replace `tenant_shop-b` with your target tenant schema name, then run:
+--     mysql -h localhost -P 3306 -u nextturn -p'Nextturn123!@#' 'tenant_shop-b' < 01_seed_tenant_sample_data.sql
 -- ==============================================================================
 
 -- Example target schema (uncomment and adjust as needed):
--- USE `tenant_shop_b`;
+-- USE `tenant_shop-b`;
 
 -- 1. Sample Services Catalog
 INSERT INTO `tenant__services` (

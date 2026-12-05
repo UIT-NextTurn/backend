@@ -102,22 +102,25 @@ cp .env.example .env
 
 Settings are automatically loaded from `.env` by `make run` or can be supplied as system environment variables:
 
+> **Password escaping:** `.env` stores the shared development password as `Nextturn123!@\#`. The
+> backslash escapes `#` for the `.env` parser; the actual password value is `Nextturn123!@#`.
+
 | Variable | Description | Default |
 | :--- | :--- | :--- |
 | `SERVER_PORT` | HTTP port | `8080` |
 | `SPRING_DATASOURCE_URL` | MySQL JDBC URL | `jdbc:mysql://localhost:3306/nextturn_master?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` |
 | `SPRING_DATASOURCE_USERNAME` | MySQL user | `nextturn` |
-| `SPRING_DATASOURCE_PASSWORD` | MySQL password | `nextturn_dev_secret` |
+| `SPRING_DATASOURCE_PASSWORD` | MySQL password | `Nextturn123!@#` |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | Hibernate schema mode (`none` in multi-tenant) | `none` |
 | `SPRING_JPA_SHOW_SQL` | Log SQL queries | `true` |
 | `VALKEY_HOST` | Valkey cache & queue host | `localhost` |
 | `VALKEY_PORT` | Valkey client port | `6379` |
-| `VALKEY_PASSWORD` | Valkey password | *(empty)* |
+| `VALKEY_PASSWORD` | Valkey password | `Nextturn123!@#` |
 | `APP_TIMEZONE` | Application timezone | `Asia/Ho_Chi_Minh` |
 | `KEYCLOAK_ISSUER_URI` | Keycloak issuer URL | `http://localhost:8180/realms/nextturn` |
 | `KEYCLOAK_JWK_SET_URI` | Keycloak JWKS certs URL | `http://localhost:8180/realms/nextturn/protocol/openid-connect/certs` |
 | `CORS_ALLOWED_ORIGIN_PATTERNS` | Allowed CORS origins | `http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173` |
-| `CORS_ALLOWED_HEADERS` | Allowed CORS headers | `Origin,Content-Type,Accept,Authorization,X-Requested-With` |
+| `CORS_ALLOWED_HEADERS` | Allowed CORS headers | `Origin,Content-Type,Accept,Authorization,X-Requested-With,X-Tenant-Code,X-Tenant-Id,X-Widget-Key,Last-Event-ID` |
 | `CORS_ALLOWED_METHODS` | Allowed HTTP methods | `GET,POST,PUT,PATCH,DELETE,OPTIONS` |
 | `CORS_MAX_AGE_SECONDS` | Preflight cache duration in seconds | `3600` |
 | `CORS_ALLOW_CREDENTIALS` | Allow credentials flag | `true` |
