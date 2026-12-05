@@ -46,6 +46,8 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
         this.centralTenantRepository = centralTenantRepository;
         this.provisioningService = provisioningService;
         this.enabled = enabled;
+        // Gate background schedulers until every tenant has been migrated on this boot.
+        TenantSchemaMigrationStatus.markNotReady();
     }
 
     @Override
@@ -62,6 +64,7 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
                     .outcome(LogOutcome.SKIPPED)
                     .reason(!enabled ? "Disabled by configuration" : "Required repositories/services unavailable")
                     .emit();
+            TenantSchemaMigrationStatus.markReady();
             return 0;
         }
 
@@ -104,6 +107,7 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
             return migrated;
         } finally {
             LogContract.clearTraceId();
+            TenantSchemaMigrationStatus.markReady();
         }
     }
 }

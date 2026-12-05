@@ -3,6 +3,7 @@ package com.nextturn.scheduler;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.infrastructure.multitenancy.TenantSchemaMigrationStatus;
 import com.nextturn.service.dashboard.DashboardAnalyticsSyncService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,13 @@ public class DashboardSnapshotScheduler {
     @Scheduled(fixedRateString = "${nextturn.scheduler.dashboard-snapshot.fixed-rate:300000}")
     public void syncPlatformDailyMetrics() {
         if (analyticsSyncService == null) {
+            return;
+        }
+        if (!TenantSchemaMigrationStatus.isReady()) {
+            LogContract.debug(log, LogDomain.SCHEDULER, "dashboard_platform_snapshot")
+                    .outcome(LogOutcome.SKIPPED)
+                    .reason("Tenant schema migrations still running")
+                    .emit();
             return;
         }
         LogContract.bindNewTraceId();
