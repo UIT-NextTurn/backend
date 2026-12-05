@@ -163,5 +163,70 @@ public interface TenantShiftRepository extends JpaRepository<TenantShift, String
             @Param("workDate") LocalDate workDate,
             @Param("currentTime") LocalTime currentTime
     );
+
+    /**
+     * Finds eligible, active SPECIALIST staff assigned to the service with a SCHEDULED shift
+     * anywhere on {@code workDate} (used when a customer picks a preferred specialist while booking).
+     */
+    @Query("""
+        SELECT DISTINCT st FROM TenantShift s
+        JOIN s.staff st
+        WHERE s.service.id = :serviceId
+          AND s.workDate = :workDate
+          AND s.status = 'SCHEDULED'
+          AND st.role = 'SPECIALIST'
+          AND st.status = 'ACTIVE'
+          AND st.isDeleted = false
+          AND EXISTS (
+              SELECT 1 FROM TenantStaffServiceAssignment ssa
+              WHERE ssa.staff.id = st.id AND ssa.service.id = :serviceId
+          )
+        ORDER BY st.staffCode ASC
+    """)
+    List<com.nextturn.entity.TenantStaff> findEligibleSpecialistsForServiceOnDate(
+            @Param("serviceId") String serviceId,
+            @Param("workDate") LocalDate workDate
+    );
+
+    /**
+     * Checks a staff member has a SCHEDULED shift for the service on {@code workDate} that fully
+     * covers the appointment slot window.
+     */
+    @Query("""
+        SELECT COUNT(s) > 0 FROM TenantShift s
+        WHERE s.staff.id = :staffId
+          AND s.service.id = :serviceId
+          AND s.workDate = :workDate
+          AND s.status = 'SCHEDULED'
+          AND s.shiftStart <= :slotStart
+          AND s.shiftEnd >= :slotEnd
+    """)
+    boolean existsScheduledShiftCoveringSlot(
+            @Param("staffId") String staffId,
+            @Param("serviceId") String serviceId,
+            @Param("workDate") LocalDate workDate,
+            @Param("slotStart") LocalTime slotStart,
+            @Param("slotEnd") LocalTime slotEnd
+    );
+
+    /**
+     * Checks a staff member has a SCHEDULED shift for the service on {@code workDate} whose end
+     * has not yet passed at {@code currentTime}. Used for best-effort check-in pre-assignment,
+     * which tolerates early arrival before the shift start.
+     */
+    @Query("""
+        SELECT COUNT(s) > 0 FROM TenantShift s
+        WHERE s.staff.id = :staffId
+          AND s.service.id = :serviceId
+          AND s.workDate = :workDate
+          AND s.status = 'SCHEDULED'
+          AND s.shiftEnd > :currentTime
+    """)
+    boolean existsScheduledShiftNotEndedOnDate(
+            @Param("staffId") String staffId,
+            @Param("serviceId") String serviceId,
+            @Param("workDate") LocalDate workDate,
+            @Param("currentTime") LocalTime currentTime
+    );
 }
 

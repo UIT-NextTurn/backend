@@ -4,6 +4,7 @@ import com.nextturn.entity.CentralTenant;
 import com.nextturn.enums.TenantStatus;
 import com.nextturn.repository.auth.CentralTenantRepository;
 import com.nextturn.service.tenant.TenantDatabaseProvisioningService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +28,11 @@ class TenantSchemaMigrationRunnerTest {
 
     @Mock
     private TenantDatabaseProvisioningService provisioningService;
+
+    @AfterEach
+    void resetReadiness() {
+        TenantSchemaMigrationStatus.markReady();
+    }
 
     @Test
     @DisplayName("Migrates ACTIVE and SUSPENDED non-deleted tenants and skips deleted/pending/rejected tenants")
@@ -75,5 +81,19 @@ class TenantSchemaMigrationRunnerTest {
 
         assertThat(count).isZero();
         verifyNoInteractions(centralTenantRepository, provisioningService);
+    }
+
+    @Test
+    @DisplayName("Runner gates schedulers during startup and releases them after the sweep")
+    void marksNotReadyOnConstructionAndReadyAfterRun() {
+        TenantSchemaMigrationStatus.markReady();
+
+        TenantSchemaMigrationRunner runner = new TenantSchemaMigrationRunner(null, null, false);
+        assertThat(TenantSchemaMigrationStatus.isReady()).isFalse();
+
+        int migrated = runner.migrateAllExistingTenants();
+
+        assertThat(migrated).isZero();
+        assertThat(TenantSchemaMigrationStatus.isReady()).isTrue();
     }
 }

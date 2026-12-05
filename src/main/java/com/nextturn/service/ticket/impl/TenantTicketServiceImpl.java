@@ -7,8 +7,11 @@ import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantQueueTicket;
 import com.nextturn.entity.TenantReceptionPoint;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTicketAuditLog;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.StaffRole;
+import com.nextturn.enums.StaffStatus;
 import com.nextturn.enums.TicketCustomerType;
 import com.nextturn.enums.TicketStatus;
 import com.nextturn.exception.checkin.CheckInErrorCode;
@@ -16,6 +19,8 @@ import com.nextturn.exception.checkin.CheckInException;
 import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
+import com.nextturn.repository.calendar.TenantShiftRepository;
+import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.repository.ticket.TenantTicketAuditLogRepository;
 import com.nextturn.service.BaseService;
@@ -77,6 +82,19 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     private final TenantReceptionQrTokenService receptionQrTokenService;
     private com.nextturn.service.dashboard.DashboardAnalyticsSyncService dashboardAnalyticsSyncService;
     private Executor postCommitExecutor;
+
+    private TenantShiftRepository shiftRepository;
+    private TenantStaffServiceRepository staffServiceRepository;
+
+    @Autowired(required = false)
+    public void setShiftRepository(TenantShiftRepository shiftRepository) {
+        this.shiftRepository = shiftRepository;
+    }
+
+    @Autowired(required = false)
+    public void setStaffServiceRepository(TenantStaffServiceRepository staffServiceRepository) {
+        this.staffServiceRepository = staffServiceRepository;
+    }
 
     @Autowired(required = false)
     @Qualifier(AsyncConfig.QUEUE_EVENT_EXECUTOR)
@@ -224,6 +242,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
 
                 LocalDateTime issuedAt = LocalDateTime.now();
 
+                TenantStaff preferredProvider = resolvePreferredProvider(preValidatedAppointment, service, today);
+
                 TenantQueueTicket ticket = TenantQueueTicket.builder()
                         .id(UUID.randomUUID().toString())
                         .ticketCode(generated.ticketCode())
@@ -231,6 +251,7 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                         .workDate(today)
                         .service(service)
                         .appointment(preValidatedAppointment)
+                        .provider(preferredProvider)
                         .receptionPoint(resolvedReceptionPoint)
                         .customerName(customerName)
                         .customerPhone(customerPhone)
@@ -425,6 +446,44 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     @Override
     public List<TicketResponse> getTicketsForDate(LocalDate workDate, String serviceId) {
         return queryService.getTicketsForDate(workDate, serviceId);
+    }
+
+    /**
+     * Best-effort pre-assignment of the appointment's requested specialist to the issued ticket.
+     * Returns {@code null} (never fails issuance) when the specialist has since become inactive,
+     * is off-shift, is not assigned to the service, or repository dependencies are unavailable.
+     */
+    private TenantStaff resolvePreferredProvider(
+            TenantAppointment appointment,
+            TenantService service,
+            LocalDate today
+    ) {
+        if (appointment == null) {
+            return null;
+        }
+        TenantStaff requested = appointment.getRequestedProvider();
+        if (requested == null || service == null || service.getId() == null) {
+            return null;
+        }
+        try {
+            boolean eligible = requested.getRole() == StaffRole.SPECIALIST
+                    && requested.getStatus() == StaffStatus.ACTIVE
+                    && !Boolean.TRUE.equals(requested.getIsDeleted())
+                    && staffServiceRepository != null
+                    && staffServiceRepository.existsByStaffIdAndServiceId(requested.getId(), service.getId())
+                    && shiftRepository != null
+                    && shiftRepository.existsScheduledShiftNotEndedOnDate(
+                            requested.getId(), service.getId(), today, LocalDateTime.now().toLocalTime());
+            return eligible ? requested : null;
+        } catch (Exception ex) {
+            LogContract.warn(log, LogDomain.TICKET, "preferred_provider_resolution")
+                    .outcome(LogOutcome.DEGRADED)
+                    .tenant(TenantContextHolder.getTenantCode())
+                    .entity("appointment", appointment.getAppointmentCode())
+                    .cause(ex)
+                    .emit();
+            return null;
+        }
     }
 
     private String resolveTargetServiceId(

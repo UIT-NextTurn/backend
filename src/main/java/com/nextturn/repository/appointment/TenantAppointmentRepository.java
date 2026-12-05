@@ -20,6 +20,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot
+        LEFT JOIN FETCH a.requestedProvider
         WHERE a.id = :id
     """)
     Optional<TenantAppointment> findByIdWithDetails(@Param("id") String id);
@@ -28,6 +29,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot
+        LEFT JOIN FETCH a.requestedProvider
         WHERE LOWER(a.appointmentCode) = LOWER(:appointmentCode)
           AND a.customerPhone = :customerPhone
     """)
@@ -40,6 +42,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot
+        LEFT JOIN FETCH a.requestedProvider
         WHERE LOWER(a.appointmentCode) = LOWER(:appointmentCode)
     """)
     Optional<TenantAppointment> findByAppointmentCodeIgnoreCase(@Param("appointmentCode") String appointmentCode);
@@ -48,6 +51,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot
+        LEFT JOIN FETCH a.requestedProvider
         WHERE a.qrToken = :qrToken
     """)
     Optional<TenantAppointment> findByQrToken(@Param("qrToken") String qrToken);
@@ -56,6 +60,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
         WHERE a.userId = :userId
         ORDER BY s.workDate DESC, s.slotStart DESC, a.createdAt DESC
     """)
@@ -65,6 +70,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
         ORDER BY s.workDate DESC, s.slotStart DESC, a.createdAt DESC
     """)
     List<TenantAppointment> findAllWithDetails();
@@ -86,6 +92,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
         WHERE a.status = 'CONFIRMED'
           AND (a.reminder24hSent = false OR a.reminder1hSent = false)
         ORDER BY s.workDate ASC, s.slotStart ASC
@@ -99,6 +106,7 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
         SELECT a FROM TenantAppointment a
         LEFT JOIN FETCH a.service
         LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
         WHERE s.workDate BETWEEN :fromDate AND :toDate
     """)
     List<TenantAppointment> findBySlotWorkDateBetweenWithDetails(

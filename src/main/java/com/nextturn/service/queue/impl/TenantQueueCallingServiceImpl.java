@@ -248,9 +248,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             stateMachine.assertValidTransition(ticket, TicketStatus.SERVING, expectedVersion);
 
             String requestedProviderId = request != null ? request.getProviderId() : null;
-            TenantStaff specialist = specialistDispatchService.selectOrValidateSpecialist(
-                    ticket.getService().getId(), requestedProviderId, today, nowTime
-            );
+            TenantStaff specialist = selectSpecialistForServe(ticket, requestedProviderId, today, nowTime);
 
             TicketStatus prevStatus = ticket.getStatus();
             ticket.setStatus(TicketStatus.SERVING);
@@ -503,6 +501,36 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
         long elapsedSeconds = Duration.between(ticket.getServedAt(), now).getSeconds();
         double thresholdSeconds = standardDuration * 60.0d * AUTO_COMPLETE_MULTIPLIER;
         return elapsedSeconds >= thresholdSeconds;
+    }
+
+    /**
+     * Chooses the specialist for a serve transition:
+     * <ul>
+     *     <li>An explicit request is validated strictly (existing behavior).</li>
+     *     <li>Otherwise, if the ticket carries an appointment-preferred provider, honor it
+     *     best-effort; if it is off-shift or busy, fall back to least-loaded auto-assignment.</li>
+     *     <li>Otherwise use the existing least-loaded auto-assignment.</li>
+     * </ul>
+     */
+    private TenantStaff selectSpecialistForServe(
+            TenantQueueTicket ticket,
+            String requestedProviderId,
+            LocalDate today,
+            LocalTime nowTime
+    ) {
+        String serviceId = ticket.getService().getId();
+        if (requestedProviderId != null && !requestedProviderId.isBlank()) {
+            return specialistDispatchService.selectOrValidateSpecialist(serviceId, requestedProviderId, today, nowTime);
+        }
+        if (ticket.getProvider() != null && ticket.getProvider().getId() != null) {
+            try {
+                return specialistDispatchService.selectOrValidateSpecialist(
+                        serviceId, ticket.getProvider().getId(), today, nowTime);
+            } catch (QueueException ex) {
+                // Preferred specialist unavailable -> seamlessly fall back to auto-assignment.
+            }
+        }
+        return specialistDispatchService.selectOrValidateSpecialist(serviceId, null, today, nowTime);
     }
 
     private TenantQueueTicket findTicketOrThrow(String ticketId) {

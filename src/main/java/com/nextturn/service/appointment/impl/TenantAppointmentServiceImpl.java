@@ -11,8 +11,12 @@ import com.nextturn.entity.CentralGlobalUserAppointment;
 import com.nextturn.entity.CentralTenant;
 import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.SpecialistSelectionMode;
+import com.nextturn.enums.StaffRole;
+import com.nextturn.enums.StaffStatus;
 import com.nextturn.enums.TimeSlotStatus;
 import com.nextturn.exception.appointment.AppointmentErrorCode;
 import com.nextturn.exception.appointment.AppointmentException;
@@ -21,7 +25,10 @@ import com.nextturn.exception.calendar.CalendarException;
 import com.nextturn.repository.appointment.CentralGlobalUserAppointmentRepository;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.auth.CentralTenantRepository;
+import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
+import com.nextturn.repository.staff.TenantStaffRepository;
+import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.appointment.TenantAppointmentCodeGenerator;
 import com.nextturn.service.appointment.TenantAppointmentNotificationService;
@@ -70,6 +77,25 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     private final TenantAppointmentNotificationService notificationService;
     private final TenantAppointmentQueryService queryService;
     private com.nextturn.service.dashboard.DashboardAnalyticsSyncService dashboardAnalyticsSyncService;
+
+    private TenantStaffRepository staffRepository;
+    private TenantShiftRepository shiftRepository;
+    private TenantStaffServiceRepository staffServiceRepository;
+
+    @Autowired(required = false)
+    public void setStaffRepository(TenantStaffRepository staffRepository) {
+        this.staffRepository = staffRepository;
+    }
+
+    @Autowired(required = false)
+    public void setShiftRepository(TenantShiftRepository shiftRepository) {
+        this.shiftRepository = shiftRepository;
+    }
+
+    @Autowired(required = false)
+    public void setStaffServiceRepository(TenantStaffServiceRepository staffServiceRepository) {
+        this.staffServiceRepository = staffServiceRepository;
+    }
 
     @Autowired(required = false)
     public void setDashboardAnalyticsSyncService(
@@ -245,6 +271,8 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
             validator.validateMinLeadTime(slot, minLeadHours, now);
             validator.validateNoDoubleBooking(slot.getId(), cleanPhone);
 
+            TenantStaff requestedProvider = resolveRequestedProvider(request.getRequestedProviderId(), slot, settings);
+
             occupySlotCapacity(slot);
 
             TenantService service = slot.getService();
@@ -257,6 +285,7 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
                     .userId(authenticatedUserId)
                     .service(service)
                     .slot(slot)
+                    .requestedProvider(requestedProvider)
                     .customerName(cleanName)
                     .customerPhone(cleanPhone)
                     .customerEmail(cleanEmail)
@@ -425,6 +454,58 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     // Internal Slot & Index Helpers
     // =========================================================================
 
+    /**
+     * Resolves and validates an optional requested-specialist preference.
+     * <ul>
+     *     <li>Blank preference behaves exactly as before (no preference).</li>
+     *     <li>When the tenant mode is {@code NONE} the preference is rejected (APPT_016).</li>
+     *     <li>Otherwise the staff must be an ACTIVE, non-deleted SPECIALIST assigned to the
+     *     service with a SCHEDULED shift fully covering the slot (APPT_017).</li>
+     * </ul>
+     * This never touches slot capacity, which remains service-level.
+     */
+    private TenantStaff resolveRequestedProvider(
+            String requestedProviderId,
+            TenantTimeSlot slot,
+            CalendarSettingsResponse settings
+    ) {
+        if (requestedProviderId == null || requestedProviderId.isBlank()) {
+            return null;
+        }
+        SpecialistSelectionMode mode = settings != null && settings.getSpecialistSelectionMode() != null
+                ? settings.getSpecialistSelectionMode()
+                : SpecialistSelectionMode.NONE;
+        if (mode == SpecialistSelectionMode.NONE) {
+            throw new AppointmentException(AppointmentErrorCode.SPECIALIST_SELECTION_DISABLED);
+        }
+
+        String providerId = requestedProviderId.trim();
+        TenantStaff staff = staffRepository != null
+                ? staffRepository.findByIdAndIsDeletedFalse(providerId).orElse(null)
+                : null;
+        TenantService service = slot.getService();
+        boolean eligible = staff != null
+                && staff.getRole() == StaffRole.SPECIALIST
+                && staff.getStatus() == StaffStatus.ACTIVE
+                && !Boolean.TRUE.equals(staff.getIsDeleted())
+                && service != null
+                && service.getId() != null
+                && staffServiceRepository != null
+                && staffServiceRepository.existsByStaffIdAndServiceId(staff.getId(), service.getId())
+                && shiftRepository != null
+                && shiftRepository.existsScheduledShiftCoveringSlot(
+                        staff.getId(),
+                        service.getId(),
+                        slot.getWorkDate(),
+                        slot.getSlotStart(),
+                        slot.getSlotEnd()
+                );
+        if (!eligible) {
+            throw new AppointmentException(AppointmentErrorCode.SPECIALIST_NOT_AVAILABLE);
+        }
+        return staff;
+    }
+
     private void occupySlotCapacity(TenantTimeSlot slot) {
         int currentBooked = slot.getBookedCount() != null ? slot.getBookedCount() : 0;
         int capacity = slot.getCapacityPerSlot() != null ? slot.getCapacityPerSlot() : 1;
@@ -548,5 +629,6 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
         }
         Hibernate.initialize(appointment.getService());
         Hibernate.initialize(appointment.getSlot());
+        Hibernate.initialize(appointment.getRequestedProvider());
     }
 }

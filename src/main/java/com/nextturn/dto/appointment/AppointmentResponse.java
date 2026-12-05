@@ -3,6 +3,7 @@ package com.nextturn.dto.appointment;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -47,6 +48,10 @@ public class AppointmentResponse {
     private String notes;
     private String cancellationReason;
 
+    private String requestedProviderId;
+    private String requestedProviderCode;
+    private String requestedProviderName;
+
     private String qrToken;
     private AppointmentStatus status;
     private Boolean canModify;
@@ -65,6 +70,7 @@ public class AppointmentResponse {
         }
         TenantService service = entity.getService();
         TenantTimeSlot slot = entity.getSlot();
+        TenantStaff requestedProvider = entity.getRequestedProvider();
 
         return AppointmentResponse.builder()
                 .id(entity.getId())
@@ -84,6 +90,9 @@ public class AppointmentResponse {
                 .customerEmail(entity.getCustomerEmail())
                 .notes(entity.getNotes())
                 .cancellationReason(entity.getCancellationReason())
+                .requestedProviderId(requestedProvider != null ? requestedProvider.getId() : null)
+                .requestedProviderCode(requestedProvider != null ? requestedProvider.getStaffCode() : null)
+                .requestedProviderName(requestedProvider != null ? requestedProvider.getFullName() : null)
                 .qrToken(entity.getQrToken())
                 .status(entity.getStatus())
                 .canModify(canModify)

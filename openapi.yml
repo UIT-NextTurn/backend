@@ -2025,6 +2025,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/BaseResponseCalendarSettingsResponse'
 
+  /api/v1/public/specialists:
+    get:
+      tags:
+        - Public Specialist Directory
+      operationId: getPublicSpecialists
+      summary: Liệt kê chuyên viên có thể chọn khi đặt hẹn
+      description: Returns ACTIVE, non-deleted SPECIALIST staff with a scheduled shift for the
+        requested service on the requested date. Returns an empty list when tenant specialist
+        selection is disabled (NONE). Only id, staffCode, and fullName are exposed (no contact details).
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/OptionalTenantCodeHeader'
+        - $ref: '#/components/parameters/OptionalTenantCodeQuery'
+        - name: serviceId
+          in: query
+          required: true
+          description: Service UUID
+          schema:
+            type: string
+        - name: date
+          in: query
+          required: true
+          description: Target work date (YYYY-MM-DD)
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Danh sách chuyên viên khả dụng
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseListPublicSpecialistResponse'
+
   # ============================================================================
   # 11. Tenant Calendar Management (TenantCalendarController)
   # ============================================================================
@@ -2480,6 +2514,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BaseResponseAppointmentResponse'
+        '400':
+          description: 'Invalid booking payload. Specialist preference errors: APPT_016 (specialist
+            selection disabled) or APPT_017 (requested specialist unavailable or not on shift).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/public/appointments/lookup:
     get:
       tags:
@@ -5962,6 +6003,13 @@ components:
           minimum: 0
           description: Cut-off hours prior to appointment when self-cancellation is permitted
           example: 12
+        specialistSelectionMode:
+          type: string
+          enum:
+          - NONE
+          - OPTIONAL
+          description: Whether customers may pick a preferred specialist (default NONE)
+          example: OPTIONAL
 
     CalendarSettingsResponse:
       type: object
@@ -5983,6 +6031,13 @@ components:
           type: integer
           description: Cut-off hours prior to appointment when self-cancellation is permitted
           example: 12
+        specialistSelectionMode:
+          type: string
+          enum:
+          - NONE
+          - OPTIONAL
+          description: Whether customers may pick a preferred specialist (NONE or OPTIONAL)
+          example: NONE
         updatedAt:
           type: string
           description: Last settings modification timestamp
@@ -6082,6 +6137,41 @@ components:
         data:
           $ref: '#/components/schemas/CalendarSettingsResponse'
 
+    PublicSpecialistResponse:
+      type: object
+      description: Public specialist option for the customer booking picker (no contact details)
+      properties:
+        id:
+          type: string
+          description: Staff UUID used as the requestedProviderId value
+        staffCode:
+          type: string
+          description: Human-readable staff badge code
+          example: STAFF-0007
+        fullName:
+          type: string
+          description: Specialist display name
+          example: BS. Nguyễn Thị Lan
+
+    BaseResponseListPublicSpecialistResponse:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          format: int32
+        success:
+          type: boolean
+        message:
+          type: string
+          example: Lấy danh sách chuyên viên khả dụng thành công
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicSpecialistResponse'
+
     # --------------------------------------------------------------------------
     # Appointments, Check-in, Queue, Notification, Feedback & Dashboard Schemas
     # --------------------------------------------------------------------------
@@ -6140,6 +6230,15 @@ components:
           type: string
         cancellationReason:
           type: string
+        requestedProviderId:
+          type: string
+          description: Preferred SPECIALIST staff UUID (advisory only; no capacity reservation)
+        requestedProviderCode:
+          type: string
+          description: Preferred SPECIALIST badge code
+        requestedProviderName:
+          type: string
+          description: Preferred SPECIALIST display name
         qrToken:
           type: string
         status:
@@ -6775,6 +6874,11 @@ components:
           example: Khám định kỳ buổi sáng
           maxLength: 255
           minLength: 0
+        requestedProviderId:
+          type: string
+          description: Optional preferred SPECIALIST staff UUID. Only honored when the tenant
+            specialist selection mode is OPTIONAL; otherwise APPT_016 is returned.
+          maxLength: 36
       required:
       - customerName
       - customerPhone

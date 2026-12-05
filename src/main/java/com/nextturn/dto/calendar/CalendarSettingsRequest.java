@@ -3,6 +3,7 @@ package com.nextturn.dto.calendar;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -32,5 +33,12 @@ public class CalendarSettingsRequest {
     @Min(value = 0, message = "Cancellation deadline hours must be greater than or equal to 0")
     @Schema(description = "Cut-off hours prior to appointment when self-cancellation is permitted", example = "12", requiredMode = Schema.RequiredMode.REQUIRED)
     private Integer cancellationDeadlineHours;
+
+    @Pattern(
+            regexp = "^(NONE|OPTIONAL)$",
+            message = "Specialist selection mode must be either NONE or OPTIONAL"
+    )
+    @Schema(description = "Whether customers may pick a preferred specialist (default NONE)", example = "OPTIONAL", allowableValues = {"NONE", "OPTIONAL"})
+    private String specialistSelectionMode;
 }
 

@@ -5,6 +5,7 @@ import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
+import com.nextturn.infrastructure.multitenancy.TenantSchemaMigrationStatus;
 import com.nextturn.repository.auth.CentralTenantRepository;
 import org.slf4j.Logger;
 
@@ -31,6 +32,16 @@ final class TenantSchedulerSweepSupport {
             LogContract.debug(logger, LogDomain.SCHEDULER, jobEvent)
                     .outcome(LogOutcome.SKIPPED)
                     .reason("CentralTenantRepository not available")
+                    .emit();
+            return 0;
+        }
+
+        // Never sweep tenant schemas while startup migrations are still applying; a newly added
+        // column would not exist yet in tenants that have not been migrated.
+        if (!TenantSchemaMigrationStatus.isReady()) {
+            LogContract.debug(logger, LogDomain.SCHEDULER, jobEvent)
+                    .outcome(LogOutcome.SKIPPED)
+                    .reason("Tenant schema migrations still running")
                     .emit();
             return 0;
         }

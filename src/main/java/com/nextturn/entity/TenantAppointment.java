@@ -36,7 +36,8 @@ import java.time.LocalDateTime;
         indexes = {
                 @Index(name = "idx_tenant__apt_user", columnList = "user_id"),
                 @Index(name = "idx_tenant__apt_phone", columnList = "customer_phone"),
-                @Index(name = "idx_tenant__apt_status", columnList = "status, created_at")
+                @Index(name = "idx_tenant__apt_status", columnList = "status, created_at"),
+                @Index(name = "idx_tenant__apt_requested_provider", columnList = "requested_provider_id")
         }
 )
 @Getter
@@ -63,6 +64,14 @@ public class TenantAppointment {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "slot_id", nullable = false)
     private TenantTimeSlot slot;
+
+    /**
+     * Optional customer preference for a specific SPECIALIST. This is advisory only:
+     * the slot's capacity remains service-level and this never reserves capacity.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "requested_provider_id")
+    private TenantStaff requestedProvider;
 
     @Column(name = "customer_name", length = 150, nullable = false)
     private String customerName;

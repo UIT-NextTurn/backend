@@ -5,16 +5,21 @@ import com.nextturn.dto.ticket.TicketResponse;
 import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantQueueTicket;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
 import com.nextturn.enums.ServiceStatus;
+import com.nextturn.enums.StaffRole;
+import com.nextturn.enums.StaffStatus;
 import com.nextturn.enums.TicketCustomerType;
 import com.nextturn.enums.TicketStatus;
 import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
+import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.service.TenantServiceRepository;
+import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.repository.ticket.TenantTicketAuditLogRepository;
 import com.nextturn.service.tenant.TenantCacheService;
@@ -27,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -69,6 +75,12 @@ class TenantTicketServiceTest {
     @Mock
     private TenantCacheService cacheService;
 
+    @Mock
+    private TenantShiftRepository shiftRepository;
+
+    @Mock
+    private TenantStaffServiceRepository staffServiceRepository;
+
     private TenantTicketValidatorImpl validator;
     private TenantTicketQueryServiceImpl queryService;
     private TenantTicketServiceImpl ticketService;
@@ -99,6 +111,8 @@ class TenantTicketServiceTest {
                 cacheService,
                 null
         );
+        ticketService.setShiftRepository(shiftRepository);
+        ticketService.setStaffServiceRepository(staffServiceRepository);
 
         activeService = TenantService.builder()
                 .id("srv-001")
@@ -196,6 +210,57 @@ class TenantTicketServiceTest {
         assertThat(response.getAppointmentCode()).isEqualTo("APT-20261122-0001");
         assertThat(appointment.getStatus()).isEqualTo(AppointmentStatus.CHECKED_IN);
         verify(appointmentRepository).save(appointment);
+    }
+
+    @Test
+    @DisplayName("Specialist preference: appointment requested specialist is pre-assigned to the issued ticket")
+    void issueTicket_AppointmentWithRequestedSpecialist_PreAssignsProvider() {
+        LocalDate today = LocalDate.now();
+        TenantStaff specialist = TenantStaff.builder()
+                .id("stf-spec-1")
+                .staffCode("STAFF-0007")
+                .fullName("BS. Nguyễn Thị Lan")
+                .role(StaffRole.SPECIALIST)
+                .status(StaffStatus.ACTIVE)
+                .isDeleted(false)
+                .build();
+        TenantTimeSlot slot = TenantTimeSlot.builder()
+                .id("slot-1")
+                .service(activeService)
+                .workDate(today)
+                .slotStart(LocalTime.now().plusMinutes(5))
+                .slotEnd(LocalTime.now().plusMinutes(20))
+                .build();
+
+        TenantAppointment appointment = TenantAppointment.builder()
+                .id("apt-pref")
+                .appointmentCode("APT-20261205-0001")
+                .qrToken("NTQR-PREFERRED")
+                .service(activeService)
+                .slot(slot)
+                .requestedProvider(specialist)
+                .customerName("Nguyễn Văn Hẹn")
+                .customerPhone("0912345678")
+                .status(AppointmentStatus.CONFIRMED)
+                .build();
+
+        when(appointmentRepository.findByQrToken("NTQR-PREFERRED")).thenReturn(Optional.of(appointment));
+        when(serviceRepository.findByIdAndIsDeletedFalse("srv-001")).thenReturn(Optional.of(activeService));
+        when(sequenceGenerator.acquireTicketLock(TENANT_CODE, "srv-001", today)).thenReturn("lock-owner-pref");
+        when(sequenceGenerator.nextTicketNumber(TENANT_CODE, activeService, today))
+                .thenReturn(new GeneratedTicketNumber(7, "A-007"));
+        when(ticketRepository.save(any(TenantQueueTicket.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(ticketRepository.findByAppointmentIdWithDetails("apt-pref")).thenReturn(Optional.empty());
+        when(staffServiceRepository.existsByStaffIdAndServiceId("stf-spec-1", "srv-001")).thenReturn(true);
+        when(shiftRepository.existsScheduledShiftNotEndedOnDate(eq("stf-spec-1"), eq("srv-001"), eq(today), any()))
+                .thenReturn(true);
+
+        ticketService.issueTicket(IssueTicketRequest.builder().qrToken("NTQR-PREFERRED").build());
+
+        ArgumentCaptor<TenantQueueTicket> captor = ArgumentCaptor.forClass(TenantQueueTicket.class);
+        verify(ticketRepository).save(captor.capture());
+        assertThat(captor.getValue().getProvider()).isNotNull();
+        assertThat(captor.getValue().getProvider().getId()).isEqualTo("stf-spec-1");
     }
 
     @Test

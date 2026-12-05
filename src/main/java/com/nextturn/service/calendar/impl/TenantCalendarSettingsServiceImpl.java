@@ -3,6 +3,7 @@ package com.nextturn.service.calendar.impl;
 import com.nextturn.dto.calendar.CalendarSettingsRequest;
 import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.entity.TenantSettings;
+import com.nextturn.enums.SpecialistSelectionMode;
 import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.calendar.TenantCalendarSettingsService;
@@ -48,6 +49,10 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
         // 1. Try cache first
         CalendarSettingsResponse cached = tenantCacheService.getCachedTenantCalendarSettings(tenantCode);
         if (cached != null) {
+            // Normalize values cached before specialist selection existed.
+            if (cached.getSpecialistSelectionMode() == null) {
+                cached.setSpecialistSelectionMode(SpecialistSelectionMode.NONE);
+            }
             return cached;
         }
 
@@ -85,6 +90,7 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
             settings.setMinLeadTimeHours(request.getMinLeadTimeHours());
             settings.setMaxAdvanceBookingDays(request.getMaxAdvanceBookingDays());
             settings.setCancellationDeadlineHours(request.getCancellationDeadlineHours());
+            settings.setSpecialistSelectionMode(SpecialistSelectionMode.from(request.getSpecialistSelectionMode()));
             settings.setUpdatedAt(LocalDateTime.now());
 
             TenantSettings saved = settingsRepository.save(settings);
@@ -101,6 +107,7 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
                     .field("minLeadTimeHours", saved.getMinLeadTimeHours())
                     .field("maxAdvanceDays", saved.getMaxAdvanceBookingDays())
                     .field("cancelDeadlineHours", saved.getCancellationDeadlineHours())
+                    .field("specialistSelectionMode", saved.getSpecialistSelectionMode())
                     .emit();
 
             return response;
