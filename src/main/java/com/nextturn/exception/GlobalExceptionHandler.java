@@ -10,6 +10,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.TransactionException;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -263,12 +267,29 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(TransactionException.class)
+    public ResponseEntity<BaseResponse<Object>> handleTransactionException(
+            TransactionException ex,
+            HttpServletRequest request,
+            HttpServletResponse servletResponse
+    ) {
+        BaseException domainCause = findCause(ex, BaseException.class);
+        if (domainCause != null) {
+            return handleBaseException(domainCause, request, servletResponse);
+        }
+        return handleGenericException(ex, request, servletResponse);
+    }
+
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<BaseResponse<Object>> handleDatabaseException(
             DataAccessException ex,
             HttpServletRequest request,
             HttpServletResponse servletResponse
     ) {
+        BaseException domainCause = findCause(ex, BaseException.class);
+        if (domainCause != null) {
+            return handleBaseException(domainCause, request, servletResponse);
+        }
         LogContract.error(log, LogDomain.SYSTEM, "database_error")
                 .outcome(LogOutcome.FAILED)
                 .causeWithStack(ex)
@@ -285,6 +306,18 @@ public class GlobalExceptionHandler {
                 ),
                 request
         );
+    }
+
+    private <T extends Throwable> T findCause(Throwable root, Class<T> targetType) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = root;
+        while (current != null && visited.add(current)) {
+            if (targetType.isInstance(current)) {
+                return targetType.cast(current);
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     @ExceptionHandler({AsyncRequestNotUsableException.class, AsyncRequestTimeoutException.class})

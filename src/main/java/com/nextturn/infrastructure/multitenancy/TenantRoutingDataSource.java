@@ -1,5 +1,7 @@
 package com.nextturn.infrastructure.multitenancy;
 
+import com.nextturn.exception.tenant.TenantErrorCode;
+import com.nextturn.exception.tenant.TenantException;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -11,7 +13,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Collections;
-import java.util.Map;
+import java.util.Locale;
 
 /**
  * Dynamic DataSource router for NextTurn's schema-per-tenant architecture.
@@ -27,6 +29,7 @@ public class TenantRoutingDataSource extends AbstractRoutingDataSource {
 
     public static final String CENTRAL_SCHEMA = "nextturn_master";
     public static final String TENANT_SCHEMA_PREFIX = "tenant_";
+    static final int MYSQL_UNKNOWN_DATABASE_ERROR_CODE = 1049;
 
     public TenantRoutingDataSource() {
         setLenientFallback(true);
@@ -45,21 +48,38 @@ public class TenantRoutingDataSource extends AbstractRoutingDataSource {
         if (tenantCode == null || tenantCode.isBlank()) {
             return CENTRAL_SCHEMA;
         }
-        return TENANT_SCHEMA_PREFIX + tenantCode.trim().toLowerCase();
+        return TENANT_SCHEMA_PREFIX + tenantCode.trim().toLowerCase(Locale.ROOT);
     }
 
     @Override
     public Connection getConnection() throws SQLException {
-        Connection connection = determineTargetDataSource().getConnection();
-        applySchema(connection);
-        return connection;
+        return acquireAndSwitchSchema(determineTargetDataSource().getConnection());
     }
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
-        Connection connection = determineTargetDataSource().getConnection(username, password);
-        applySchema(connection);
-        return connection;
+        return acquireAndSwitchSchema(determineTargetDataSource().getConnection(username, password));
+    }
+
+    private Connection acquireAndSwitchSchema(Connection connection) {
+        try {
+            applySchema(connection);
+            return connection;
+        } catch (RuntimeException e) {
+            closeQuietly(connection, e);
+            throw e;
+        }
+    }
+
+    private void closeQuietly(Connection connection, RuntimeException primary) {
+        if (connection == null) {
+            return;
+        }
+        try {
+            connection.close();
+        } catch (SQLException closeEx) {
+            primary.addSuppressed(closeEx);
+        }
     }
 
     private void applySchema(Connection connection) {
@@ -72,6 +92,18 @@ public class TenantRoutingDataSource extends AbstractRoutingDataSource {
                         .emit();
             }
         } catch (SQLException e) {
+            if (schema != null && schema.startsWith(TENANT_SCHEMA_PREFIX) && isUnknownSchemaException(e)) {
+                String tenantCode = schema.substring(TENANT_SCHEMA_PREFIX.length());
+                LogContract.warn(log, LogDomain.TENANT, "schema_not_found")
+                        .outcome(LogOutcome.REJECTED)
+                        .tenant(tenantCode)
+                        .field("schema", schema)
+                        .emit();
+                throw new TenantException(
+                        TenantErrorCode.TENANT_NOT_FOUND,
+                        "Tenant not found with code: " + tenantCode
+                );
+            }
             LogContract.error(log, LogDomain.TENANT, "schema_switch")
                     .outcome(LogOutcome.FAILED)
                     .field("schema", schema)
@@ -79,5 +111,16 @@ public class TenantRoutingDataSource extends AbstractRoutingDataSource {
                     .emit();
             throw new IllegalStateException("Failed to switch database catalog to [" + schema + "]", e);
         }
+    }
+
+    static boolean isUnknownSchemaException(SQLException e) {
+        if (e == null) {
+            return false;
+        }
+        if (e.getErrorCode() == MYSQL_UNKNOWN_DATABASE_ERROR_CODE) {
+            return true;
+        }
+        String message = e.getMessage();
+        return message != null && message.toLowerCase(Locale.ROOT).contains("unknown database");
     }
 }
