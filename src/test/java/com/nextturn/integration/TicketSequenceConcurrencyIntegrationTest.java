@@ -34,8 +34,9 @@ class TicketSequenceConcurrencyIntegrationTest extends AbstractFlowIntegrationTe
     @DisplayName("Parallel ticket issuance generates strictly monotonic, duplicate-free ticket codes")
     void concurrentTicketIssuance_ShouldProduceStrictlyMonotonicUniqueTicketCodes() throws Exception {
         ClinicFixture fixture = seedStandardClinicFixture(DEFAULT_TENANT_CODE);
-        // 5 parallel callers stay well inside TenantTicketSequenceGenerator's 500ms lock-retry budget under Docker I/O
-        int requestCount = 5;
+        // Exercises PR #84's 3s jittered exponential lock backoff under real Valkey + MySQL contention
+        // (previously capped at 5 callers under the old 500ms fixed retry loop).
+        int requestCount = 15;
 
         List<MvcResult> results = runConcurrently(requestCount, index -> () -> {
             IssueTicketRequest req = IssueTicketRequest.builder()
@@ -69,13 +70,17 @@ class TicketSequenceConcurrencyIntegrationTest extends AbstractFlowIntegrationTe
                 ValkeyKeyConstant.ticketSequenceKey(fixture.tenantCode(), fixture.serviceId(), fixture.workDate()));
         assertThat(valkeyCounter).isEqualTo(String.valueOf(requestCount));
 
+        List<String> expectedCodes = IntStream.rangeClosed(1, requestCount)
+                .mapToObj(i -> String.format("A-%03d", i))
+                .toList();
+
         executeInTenant(fixture.tenantCode(), () -> {
             List<TenantQueueTicket> persisted = ticketRepository.findAll();
             assertThat(persisted).hasSize(requestCount);
             assertThat(persisted)
                     .extracting(TenantQueueTicket::getTicketCode)
                     .doesNotHaveDuplicates()
-                    .containsExactlyInAnyOrder("A-001", "A-002", "A-003", "A-004", "A-005");
+                    .containsExactlyInAnyOrderElementsOf(expectedCodes);
             return null;
         });
     }
