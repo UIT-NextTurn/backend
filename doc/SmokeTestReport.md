@@ -35,7 +35,7 @@ python3 scripts/smoke_test.py \
 1. **[FAIL — Backend Edge Case] Unknown tenant returns `500 SYS_001` instead of `400`/`404`**
    - `GET /api/v1/public/services?page=0&size=1` with `X-Tenant-Code: smoke-missing-tenant-999` returned HTTP `500` (`SYS_001`: `Internal server error: Could not open JPA EntityManager for transaction`).
    - Same `500 SYS_001` observed on `GET /api/v1/auth/tenant/smoke-missing-tenant-999`.
-   - Recommend validating tenant existence before opening a tenant-scoped JPA transaction/EntityManager so unknown tenant codes return `404`.
+   - **Root cause & fix in this PR**: `TenantRoutingDataSource.applySchema()` threw `IllegalStateException` on MySQL `1049` (`Unknown database`) without closing the borrowed connection. Fixed by closing the connection cleanly on failure, throwing `TenantException(TenantErrorCode.TENANT_NOT_FOUND)` for missing `tenant_*` schemas, and unwrapping `BaseException` causes in `GlobalExceptionHandler` for `TransactionException` and `DataAccessException` so callers receive HTTP `404 TENANT_001`. Live container re-run pending deploy.
 2. **[Verified — Commit `5a9c615`] Dashboard SSE token & JSON `stream-session` bootstrap**
    - Both central (`/api/v1/central/dashboard/overview/...`) and tenant (`/api/v1/dashboard/overview/...`) flows passed:
      - Single-use `streamToken` mint (`200`) → SSE handshake (`200 text/event-stream`, `INITIAL_SNAPSHOT`, `retry:`) → replay rejected (`401`).
