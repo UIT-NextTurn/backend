@@ -34,10 +34,10 @@ spring:
     open-in-view: ${SPRING_JPA_OPEN_IN_VIEW:false}
     hibernate:
       ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:none}
-    show-sql: ${SPRING_JPA_SHOW_SQL:true}
+    show-sql: ${SPRING_JPA_SHOW_SQL:false}
     properties:
       hibernate:
-        format_sql: true
+        format_sql: ${SPRING_JPA_FORMAT_SQL:false}
 
   # -------------------------------------------------------------------
   # Jackson Date/Time Formatting

@@ -126,12 +126,41 @@ class TenantTicketSequenceGeneratorTest {
     }
 
     @Test
-    @DisplayName("acquireTicketLock: throws TICKET_LOCK_CONFLICT when distributed lock cannot be acquired")
+    @DisplayName("acquireTicketLock: throws TICKET_LOCK_CONFLICT when distributed lock cannot be acquired before deadline")
     void acquireTicketLock_ConflictThrowsException() {
         LocalDate today = LocalDate.now();
+        TenantTicketSequenceGeneratorImpl fastGenerator =
+                new TenantTicketSequenceGeneratorImpl(ticketRepository, redisTemplate, 60L, 5L, 15L);
         when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
 
-        assertThatThrownBy(() -> generator.acquireTicketLock("clinic-alpha", "srv-001", today))
+        assertThatThrownBy(() -> fastGenerator.acquireTicketLock("clinic-alpha", "srv-001", today))
+                .isInstanceOf(TicketException.class)
+                .hasFieldOrPropertyWithValue("code", TicketErrorCode.TICKET_LOCK_CONFLICT.code());
+    }
+
+    @Test
+    @DisplayName("acquireTicketLock: retries with backoff and succeeds once lock clears")
+    void acquireTicketLock_RetriesAndAcquires() {
+        LocalDate today = LocalDate.now();
+        TenantTicketSequenceGeneratorImpl fastGenerator =
+                new TenantTicketSequenceGeneratorImpl(ticketRepository, redisTemplate, 500L, 5L, 20L);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenReturn(false, false, true);
+
+        String token = fastGenerator.acquireTicketLock("clinic-alpha", "srv-001", today);
+
+        assertThat(token).isNotBlank();
+    }
+
+    @Test
+    @DisplayName("acquireTicketLock: fails immediately when maxWaitMs is 0")
+    void acquireTicketLock_ZeroDeadlineFailsImmediately() {
+        LocalDate today = LocalDate.now();
+        TenantTicketSequenceGeneratorImpl zeroWaitGenerator =
+                new TenantTicketSequenceGeneratorImpl(ticketRepository, redisTemplate, 0L, 5L, 20L);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+
+        assertThatThrownBy(() -> zeroWaitGenerator.acquireTicketLock("clinic-alpha", "srv-001", today))
                 .isInstanceOf(TicketException.class)
                 .hasFieldOrPropertyWithValue("code", TicketErrorCode.TICKET_LOCK_CONFLICT.code());
     }

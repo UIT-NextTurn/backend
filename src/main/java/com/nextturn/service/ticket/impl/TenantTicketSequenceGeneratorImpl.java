@@ -13,6 +13,7 @@ import com.nextturn.infrastructure.logging.LogOutcome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,6 +40,9 @@ public class TenantTicketSequenceGeneratorImpl implements TenantTicketSequenceGe
 
     private static final Logger log = LoggerFactory.getLogger(TenantTicketSequenceGeneratorImpl.class);
     private static final Duration LOCK_TTL = Duration.ofSeconds(5);
+    public static final long DEFAULT_LOCK_MAX_WAIT_MS = 3_000L;
+    public static final long DEFAULT_LOCK_INITIAL_BACKOFF_MS = 15L;
+    public static final long DEFAULT_LOCK_MAX_BACKOFF_MS = 100L;
     private static final long SEQUENCE_TTL_SECONDS = 26L * 3600L; // 26h covers full operating day + midnight buffer
     private static final Pattern NUMERIC_SUFFIX_PATTERN = Pattern.compile("(\\d+)$");
 
@@ -66,14 +71,36 @@ public class TenantTicketSequenceGeneratorImpl implements TenantTicketSequenceGe
 
     private final TenantQueueTicketRepository ticketRepository;
     private final StringRedisTemplate redisTemplate;
+    private final long lockMaxWaitMs;
+    private final long lockInitialBackoffMs;
+    private final long lockMaxBackoffMs;
 
     @Autowired
     public TenantTicketSequenceGeneratorImpl(
             TenantQueueTicketRepository ticketRepository,
-            @Autowired(required = false) StringRedisTemplate redisTemplate
+            @Autowired(required = false) StringRedisTemplate redisTemplate,
+            @Value("${nextturn.ticket.lock.max-wait-ms:3000}") long lockMaxWaitMs,
+            @Value("${nextturn.ticket.lock.initial-backoff-ms:15}") long lockInitialBackoffMs,
+            @Value("${nextturn.ticket.lock.max-backoff-ms:100}") long lockMaxBackoffMs
     ) {
         this.ticketRepository = ticketRepository;
         this.redisTemplate = redisTemplate;
+        this.lockMaxWaitMs = Math.max(0L, lockMaxWaitMs);
+        this.lockInitialBackoffMs = Math.max(1L, lockInitialBackoffMs);
+        this.lockMaxBackoffMs = Math.max(this.lockInitialBackoffMs, lockMaxBackoffMs);
+    }
+
+    public TenantTicketSequenceGeneratorImpl(
+            TenantQueueTicketRepository ticketRepository,
+            StringRedisTemplate redisTemplate
+    ) {
+        this(
+                ticketRepository,
+                redisTemplate,
+                DEFAULT_LOCK_MAX_WAIT_MS,
+                DEFAULT_LOCK_INITIAL_BACKOFF_MS,
+                DEFAULT_LOCK_MAX_BACKOFF_MS
+        );
     }
 
     @Override
@@ -83,9 +110,15 @@ public class TenantTicketSequenceGeneratorImpl implements TenantTicketSequenceGe
         }
         String lockKey = ValkeyKeyConstant.ticketLockKey(tenantCode, serviceId, workDate);
         String ownerToken = UUID.randomUUID().toString();
+        long startNanos = System.nanoTime();
+        long deadlineNanos = startNanos + (lockMaxWaitMs * 1_000_000L);
+        long backoffMs = lockInitialBackoffMs;
+        int attempts = 0;
 
-        // Retry briefly (up to ~500ms) for concurrent requests to serialize cleanly behind the distributed mutex
-        for (int attempt = 0; attempt < 10; attempt++) {
+        // Serialize concurrent requests using a monotonic deadline with jittered exponential backoff
+        // to avoid thundering-herd collisions and false conflicts during burst ticket issuance.
+        while (true) {
+            attempts++;
             try {
                 Boolean acquired = redisTemplate.opsForValue().setIfAbsent(lockKey, ownerToken, LOCK_TTL);
                 if (Boolean.TRUE.equals(acquired)) {
@@ -99,17 +132,32 @@ public class TenantTicketSequenceGeneratorImpl implements TenantTicketSequenceGe
                         .emit();
                 return null;
             }
+
+            long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+            if (remainingMs <= 0L) {
+                break;
+            }
+
+            long minSleep = Math.max(1L, backoffMs / 2L);
+            long jittered = minSleep == backoffMs
+                    ? backoffMs
+                    : ThreadLocalRandom.current().nextLong(minSleep, backoffMs + 1L);
+            long sleepMs = Math.min(jittered, remainingMs);
             try {
-                Thread.sleep(50);
+                Thread.sleep(sleepMs);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 throw new TicketException(TicketErrorCode.TICKET_LOCK_CONFLICT);
             }
+            backoffMs = Math.min(backoffMs * 2L, lockMaxBackoffMs);
         }
 
+        long waitedMs = (System.nanoTime() - startNanos) / 1_000_000L;
         LogContract.warn(log, LogDomain.TICKET, "sequence_lock_timeout")
                 .outcome(LogOutcome.REJECTED)
                 .field("lockKey", lockKey)
+                .field("attempts", attempts)
+                .field("waitedMs", waitedMs)
                 .emit();
         throw new TicketException(TicketErrorCode.TICKET_LOCK_CONFLICT);
     }
