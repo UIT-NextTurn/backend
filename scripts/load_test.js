@@ -15,6 +15,7 @@
 //   BASE_URL      (default http://localhost:8080)
 //   TENANT        (default shop-b)
 //   SERVICE_ID    (auto-discovered from /api/v1/public/services if omitted)
+//   APPT_DATE     (default today YYYY-MM-DD; set to tomorrow when running after shift hours)
 //   SCENARIO      (default baseline)
 //   CONFIRM_WRITES (default false; required for ticket_spike)
 
@@ -113,7 +114,7 @@ export function setup() {
       }
     }
   }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = __ENV.APPT_DATE || new Date().toISOString().slice(0, 10);
   return { serviceId, today };
 }
 
@@ -176,6 +177,14 @@ function runTicketSpike(data) {
         seenTicketCodes.add(code);
       }
     }
+  } else {
+    let errCode = 'UNKNOWN';
+    try {
+      errCode = res.json('errorCode') || 'UNKNOWN';
+    } catch (_) {
+      errCode = 'NON_JSON';
+    }
+    console.log(`TICKET_ERR:${res.status}:${errCode}`);
   }
 }
 
