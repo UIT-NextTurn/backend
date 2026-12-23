@@ -12,6 +12,7 @@ import com.nextturn.service.dashboard.impl.DashboardStreamSessionServiceImpl;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -43,6 +44,7 @@ class DashboardStreamCookieRevocationEvictionTest {
     private final DashboardStreamSessionServiceImpl streamSessions =
             new DashboardStreamSessionServiceImpl(null, new ObjectMapper().findAndRegisterModules(), null, 28_800L);
 
+    @BeforeEach
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();

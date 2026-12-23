@@ -6,6 +6,7 @@ Consolidated index of all verification suites, code fixes, live test results, an
 
 | Issue | PR / Commit | Scope | Final Status |
 |---|---|---|---|
+| **#40** Integration Tests | [PR #78](https://github.com/UIT-NextTurn/backend/pull/78) (`8a1ef0d`, merged) + follow-up PR | Full-stack Testcontainers (MySQL 8.4 + Valkey 8.0) E2E flows: `AppointmentFlowIntegrationTest`, `WalkInFlowIntegrationTest`, `CalendarDoubleBookingConcurrencyIntegrationTest`, `TicketSequenceConcurrencyIntegrationTest` | **4 / 4 PASS** on CI (`51302855111`); ticket concurrency expanded 5 → **15** parallel callers |
 | **#41** Smoke Test | [PR #82](https://github.com/UIT-NextTurn/backend/pull/82) (`6d72f88`, merged) | Non-destructive 54-check smoke suite + unknown-tenant `404 TENANT_001` & JDBC connection-leak fix | **54 PASS / 0 FAIL / 0 SKIP** live on `a1f2277` *(on `6e18498` at `16:59 ICT`: 53/54, only `appointment_slots` returned `404 APPT_009` because today's shift closed)* |
 | **#49** SSE Sync Latency | [PR #83](https://github.com/UIT-NextTurn/backend/pull/83) (`a1f2277`, merged) | `call-next` → Lobby TV & per-ticket SSE latency benchmark | **250 / 250 delivered (0 missed)** at 50 viewers; Lobby p50 **34.4–44.5 ms** (~10 ms spread) |
 | **#48** Load & Stress Test | [PR #83](https://github.com/UIT-NextTurn/backend/pull/83) (`a1f2277`, merged) | `k6` `baseline`, `ramp`, `stress`, `ticket_spike` suite + report | **1,010.3 req/s**, **0.00% errors** at 100 VUs; **0 duplicate ticket codes** |
