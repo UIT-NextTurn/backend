@@ -50,21 +50,21 @@
 | TENANT_SUSPENDED | TENANT_004 | Tenant operations are paused or suspended |
 | TENANT_SUBSCRIPTION_EXPIRED | TENANT_005 | Tenant subscription tier has expired |
 | TENANT_SCHEMA_CREATION_FAILED | TENANT_006 | Failed to provision tenant database schema |
-| TENANT_SCHEMA_MIGRATION_FAILED | TENANT_007 | Flyway migration failed for tenant schema |
+| TENANT_SCHEMA_MIGRATION_FAILED | TENANT_007 | Database schema migration failed for tenant |
 | TENANT_CONTEXT_MISSING | TENANT_008 | Multi-tenant routing context is missing or could not be resolved |
 | TENANT_QUOTA_EXCEEDED | TENANT_009 | Monthly ticket or active counter quota exceeded for tenant tier |
-| TENANT_OR_EMAIL_ALREADY_EXISTS | TENANT_010 | Mã định danh tổ chức hoặc email quản trị này đã được đăng ký trong hệ thống. Vui lòng kiểm tra lại. |
-| AUTH_SERVICE_SYNC_FAILED | TENANT_011 | Quá trình đồng bộ tài khoản sang Keycloak thất bại. Vui lòng kiểm tra dịch vụ xác thực. |
+| TENANT_OR_EMAIL_ALREADY_EXISTS | TENANT_010 | Mã cơ sở hoặc email quản trị này đã được đăng ký trên nền tảng. Vui lòng kiểm tra lại. |
+| AUTH_SERVICE_SYNC_FAILED | TENANT_011 | Quá trình đồng bộ tài khoản với dịch vụ xác thực thất bại. Vui lòng kiểm tra dịch vụ xác thực. |
 | STAFF_QUOTA_BELOW_CURRENT | TENANT_012 | Hạn ngạch nhân sự mới không được nhỏ hơn số lượng nhân viên hiện có của cơ sở. |
-| TENANT_NOT_ACTIVE | TENANT_013 | Tổ chức không ở trạng thái hoạt động (ACTIVE). |
+| TENANT_NOT_ACTIVE | TENANT_013 | Cơ sở không ở trạng thái hoạt động (ACTIVE). |
 | INVALID_QUOTA_VALUE | TENANT_014 | Giá trị hạn ngạch không hợp lệ. Phải là số nguyên dương >= 1 hoặc -1 (không giới hạn). |
 | INVALID_ADMIN_EMAIL_FORMAT | TENANT_015 | Email không hợp lệ: không được chứa ký tự '+', không bắt đầu/kết thúc bằng dấu '.', không chứa dấu chấm liên tiếp '..', và phải có tên miền hợp lệ. |
-| TENANT_CANNOT_HARD_DELETE | TENANT_016 | Hệ thống tuyệt đối từ chối thao tác xóa vật lý bản ghi tổ chức đã phát sinh dữ liệu lịch sử vé, lịch hẹn hoặc đánh giá của khách hàng. |
-| TENANT_ALREADY_SUSPENDED | TENANT_017 | Tổ chức này đã ở trạng thái tạm ngừng (SUSPENDED). |
-| TENANT_ALREADY_ACTIVE | TENANT_018 | Tổ chức này đã ở trạng thái hoạt động (ACTIVE). |
-| TENANT_NOT_PENDING_APPROVAL | TENANT_019 | Tổ chức không ở trạng thái chờ phê duyệt (PENDING_APPROVAL). |
-| REJECTION_REASON_REQUIRED | TENANT_020 | Lý do từ chối đăng ký tổ chức là bắt buộc. |
-| TENANT_NOT_SUSPENDED | TENANT_021 | Tổ chức không ở trạng thái tạm ngừng (SUSPENDED). |
+| TENANT_CANNOT_HARD_DELETE | TENANT_016 | Nền tảng tuyệt đối từ chối thao tác xóa vật lý bản ghi cơ sở đã phát sinh dữ liệu lịch sử phiếu thứ tự, lịch hẹn hoặc đánh giá của khách hàng. |
+| TENANT_ALREADY_SUSPENDED | TENANT_017 | Cơ sở này đã ở trạng thái tạm ngừng (SUSPENDED). |
+| TENANT_ALREADY_ACTIVE | TENANT_018 | Cơ sở này đã ở trạng thái hoạt động (ACTIVE). |
+| TENANT_NOT_PENDING_APPROVAL | TENANT_019 | Cơ sở không ở trạng thái chờ phê duyệt (PENDING_APPROVAL). |
+| REJECTION_REASON_REQUIRED | TENANT_020 | Lý do từ chối đăng ký cơ sở là bắt buộc. |
+| TENANT_NOT_SUSPENDED | TENANT_021 | Cơ sở không ở trạng thái tạm ngừng (SUSPENDED). |
 
 ## Queue (`QueueErrorCode`)
 
