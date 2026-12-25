@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.nextturn.constant.CheckInEndpointConstant;
 import com.nextturn.constant.TenantHeaderConstant;
 import com.nextturn.constant.TicketEndpointConstant;
+import com.nextturn.controller.ticket.PublicTicketController;
 import com.nextturn.dto.checkin.CreateReceptionPointRequest;
 import com.nextturn.dto.checkin.WalkInCheckInRequest;
 import com.nextturn.entity.TenantQueueTicket;
@@ -11,6 +12,7 @@ import com.nextturn.enums.ReceptionQrMode;
 import com.nextturn.enums.TicketCustomerType;
 import com.nextturn.enums.TicketStatus;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
+import com.nextturn.service.ticket.PublicTicketAccessTokenService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +33,9 @@ class WalkInFlowIntegrationTest extends AbstractFlowIntegrationTest {
 
     @Autowired
     private TenantQueueTicketRepository ticketRepository;
+
+    @Autowired
+    private PublicTicketAccessTokenService accessTokenService;
 
     @Test
     @DisplayName("Walk-in QR check-in -> issue ticket -> recover -> call -> serve -> complete")
@@ -97,17 +102,34 @@ class WalkInFlowIntegrationTest extends AbstractFlowIntegrationTest {
                 .andExpect(jsonPath("$.data.sequenceNumber").value(1))
                 .andExpect(jsonPath("$.data.customerType").value("WALK_IN"))
                 .andExpect(jsonPath("$.data.status").value("WAITING"))
+                .andExpect(jsonPath("$.data.ticketAccessToken").isNotEmpty())
+                .andExpect(jsonPath("$.data.id").doesNotExist())
+                .andExpect(jsonPath("$.data.customerName").doesNotExist())
+                .andExpect(jsonPath("$.data.customerPhone").doesNotExist())
                 .andReturn();
 
-        String ticketId = parseJsonData(walkInRes.getResponse().getContentAsString()).get("id").asText();
+        String ticketCode = parseJsonData(walkInRes.getResponse().getContentAsString()).get("ticketCode").asText();
+        String ticketId = executeInTenant(fixture.tenantCode(), () ->
+                ticketRepository.findByTicketCodeIgnoreCaseAndWorkDateWithDetails(ticketCode, fixture.workDate())
+                        .orElseThrow()
+                        .getId());
 
-        // 4. Customer recovers their active ticket by phone number
+        // 4. Unauthenticated recovery is rejected; verified OTP assertion recovers ticket without PII
         mockMvc.perform(get(TicketEndpointConstant.PUBLIC_TICKETS_BASE + TicketEndpointConstant.TICKET_RECOVER)
                         .header(TenantHeaderConstant.X_TENANT_CODE_HEADER, fixture.tenantCode())
                         .param("customerPhone", customerPhone))
+                .andExpect(status().isUnauthorized());
+
+        String verificationToken = accessTokenService.issuePhoneVerificationToken(fixture.tenantCode(), customerPhone);
+        mockMvc.perform(get(TicketEndpointConstant.PUBLIC_TICKETS_BASE + TicketEndpointConstant.TICKET_RECOVER)
+                        .header(TenantHeaderConstant.X_TENANT_CODE_HEADER, fixture.tenantCode())
+                        .header(PublicTicketController.X_PHONE_VERIFICATION_TOKEN_HEADER, verificationToken)
+                        .param("customerPhone", customerPhone))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].id").value(ticketId))
-                .andExpect(jsonPath("$.data[0].ticketCode").value("A-001"));
+                .andExpect(jsonPath("$.data[0].ticketCode").value("A-001"))
+                .andExpect(jsonPath("$.data[0].ticketAccessToken").isNotEmpty())
+                .andExpect(jsonPath("$.data[0].id").doesNotExist())
+                .andExpect(jsonPath("$.data[0].customerPhone").doesNotExist());
 
         // 5. Counter calls next -> auto-assigns specialist -> completes walk-in service
         JsonNode called = callNextTicket(fixture.tenantCode(), counterAuth, fixture.serviceId(), "Quầy 02");

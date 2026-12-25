@@ -113,11 +113,18 @@ class AppointmentFlowIntegrationTest extends AbstractFlowIntegrationTest {
                 .andExpect(jsonPath("$.data.sequenceNumber").value(1))
                 .andExpect(jsonPath("$.data.customerType").value("APPOINTMENT"))
                 .andExpect(jsonPath("$.data.status").value("WAITING"))
+                .andExpect(jsonPath("$.data.ticketAccessToken").isNotEmpty())
+                .andExpect(jsonPath("$.data.id").doesNotExist())
+                .andExpect(jsonPath("$.data.customerName").doesNotExist())
+                .andExpect(jsonPath("$.data.customerPhone").doesNotExist())
                 .andReturn();
 
         JsonNode ticketData = parseJsonData(checkInRes.getResponse().getContentAsString());
-        String ticketId = ticketData.get("id").asText();
         String ticketCode = ticketData.get("ticketCode").asText();
+        String ticketId = executeInTenant(fixture.tenantCode(), () ->
+                ticketRepository.findByTicketCodeIgnoreCaseAndWorkDateWithDetails(ticketCode, fixture.workDate())
+                        .orElseThrow()
+                        .getId());
 
         // 5. Counter calls next priority ticket (WAITING -> CALLING) and lobby display reflects it
         JsonNode calledData = callNextTicket(fixture.tenantCode(), counterAuth, fixture.serviceId(), "Quầy 01");
