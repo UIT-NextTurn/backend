@@ -27,8 +27,11 @@ class PublicTicketRateLimiterTest {
 
         assertThatThrownBy(() -> limiter.tryAcquireTicketDetails("203.0.113.10"))
                 .isInstanceOf(AppException.class)
-                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
-                        .isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED));
+                .satisfies(ex -> {
+                    AppException appEx = (AppException) ex;
+                    assertThat(appEx.getCode()).isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED.code());
+                    assertThat(appEx.getHttpStatus()).isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED.httpStatus());
+                });
 
         // Different IP remains unaffected
         limiter.tryAcquireTicketDetails("203.0.113.11");
@@ -45,7 +48,10 @@ class PublicTicketRateLimiterTest {
 
         assertThatThrownBy(() -> limiter.tryAcquireTicketRecover("203.0.113.3", "0901234567"))
                 .isInstanceOf(AppException.class)
-                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
-                        .isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED));
+                .satisfies(ex -> {
+                    AppException appEx = (AppException) ex;
+                    assertThat(appEx.getCode()).isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED.code());
+                    assertThat(appEx.getHttpStatus()).isEqualTo(SystemErrorCode.RATE_LIMIT_EXCEEDED.httpStatus());
+                });
     }
 }
