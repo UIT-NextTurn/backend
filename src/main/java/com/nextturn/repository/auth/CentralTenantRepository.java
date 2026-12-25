@@ -37,6 +37,10 @@ public interface CentralTenantRepository extends JpaRepository<CentralTenant, St
      */
     boolean existsByTenantCodeIgnoreCaseAndIsDeletedFalse(String tenantCode);
 
+    Optional<CentralTenant> findByIdpEmailDomainIgnoreCaseAndIsDeletedFalse(String idpEmailDomain);
+
+    boolean existsByIdpEmailDomainIgnoreCaseAndTenantCodeNotAndIsDeletedFalse(String idpEmailDomain, String tenantCode);
+
     /**
      * Finds an active, non-deleted tenant by public widget API key (REQ-AUTH-06).
      *

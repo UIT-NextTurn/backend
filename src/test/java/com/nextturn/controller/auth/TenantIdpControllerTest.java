@@ -3,9 +3,12 @@ package com.nextturn.controller.auth;
 import com.nextturn.config.CorsConfig;
 import com.nextturn.config.ScalarConfig;
 import com.nextturn.dto.auth.ConfigureIdpRequest;
+import com.nextturn.dto.auth.IdpDomainChallengeResponse;
 import com.nextturn.dto.auth.TenantIdpResponse;
 import com.nextturn.enums.IdpProviderType;
 import com.nextturn.exception.GlobalExceptionHandler;
+import com.nextturn.exception.admin.AdminErrorCode;
+import com.nextturn.exception.admin.AdminException;
 import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
 import com.nextturn.infrastructure.security.TestSecurityConfig;
 import com.nextturn.infrastructure.security.config.SecurityConfig;
@@ -162,6 +165,87 @@ class TenantIdpControllerTest {
                         .with(authentication(tenantAdminAuth)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/idp/domain/challenge should return DNS TXT challenge for TENANT_ADMIN")
+    void shouldGenerateDomainVerificationChallenge() throws Exception {
+        IdpDomainChallengeResponse response = IdpDomainChallengeResponse.builder()
+                .emailDomain("clinic.vn")
+                .txtRecordHost("_nextturn-verification.clinic.vn")
+                .txtRecordValue("nextturn-domain-verification=abc123")
+                .verified(false)
+                .build();
+
+        when(idpService.initiateDomainVerification("clinic.vn")).thenReturn(response);
+
+        AbstractAuthenticationToken tenantAdminAuth = authenticationConverter.convert(
+                createMockJwt("TENANT_ADMIN", "admin@clinic.vn", "clinic_sai_gon")
+        );
+
+        mockMvc.perform(post("/api/v1/auth/idp/domain/challenge")
+                        .with(authentication(tenantAdminAuth))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emailDomain\":\"clinic.vn\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.txtRecordHost").value("_nextturn-verification.clinic.vn"))
+                .andExpect(jsonPath("$.data.verified").value(false));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/idp/domain/verify should return verified domain status for TENANT_ADMIN")
+    void shouldVerifyDomainOwnership() throws Exception {
+        IdpDomainChallengeResponse response = IdpDomainChallengeResponse.builder()
+                .emailDomain("clinic.vn")
+                .txtRecordHost("_nextturn-verification.clinic.vn")
+                .txtRecordValue("nextturn-domain-verification=abc123")
+                .verified(true)
+                .build();
+
+        when(idpService.verifyDomainOwnership("clinic.vn")).thenReturn(response);
+
+        AbstractAuthenticationToken tenantAdminAuth = authenticationConverter.convert(
+                createMockJwt("TENANT_ADMIN", "admin@clinic.vn", "clinic_sai_gon")
+        );
+
+        mockMvc.perform(post("/api/v1/auth/idp/domain/verify")
+                        .with(authentication(tenantAdminAuth))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"emailDomain\":\"clinic.vn\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.verified").value(true));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/idp should return 400 when discoveryUrl is rejected")
+    void shouldReturn400WhenDiscoveryUrlRejected() throws Exception {
+        when(idpService.configureIdp(any(ConfigureIdpRequest.class)))
+                .thenThrow(new AdminException(AdminErrorCode.IDP_DISCOVERY_URL_INVALID, "Discovery URL must use the https:// scheme"));
+
+        AbstractAuthenticationToken tenantAdminAuth = authenticationConverter.convert(
+                createMockJwt("TENANT_ADMIN", "admin@clinic.vn", "clinic_sai_gon")
+        );
+
+        String requestJson = """
+                {
+                    "providerType": "OIDC",
+                    "displayName": "Internal Probe",
+                    "clientId": "client-id-xyz",
+                    "clientSecret": "client-secret-xyz",
+                    "discoveryUrl": "http://nextturn-backend:8080/api/v1/health",
+                    "emailDomain": "example-target-domain.invalid"
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/auth/idp")
+                        .with(authentication(tenantAdminAuth))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errorCode").value(AdminErrorCode.IDP_DISCOVERY_URL_INVALID.code()));
     }
 
     private Jwt createMockJwt(String role, String email, String tenantCode) {

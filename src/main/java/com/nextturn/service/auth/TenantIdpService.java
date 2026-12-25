@@ -1,6 +1,7 @@
 package com.nextturn.service.auth;
 
 import com.nextturn.dto.auth.ConfigureIdpRequest;
+import com.nextturn.dto.auth.IdpDomainChallengeResponse;
 import com.nextturn.dto.auth.TenantIdpResponse;
 
 /**
@@ -9,6 +10,22 @@ import com.nextturn.dto.auth.TenantIdpResponse;
  * and verifies domain routing.
  */
 public interface TenantIdpService {
+
+    /**
+     * Generates and persists a DNS TXT ownership verification challenge for the tenant's corporate email domain.
+     *
+     * @param emailDomain corporate email domain to claim
+     * @return DNS TXT challenge details and current verification status
+     */
+    IdpDomainChallengeResponse initiateDomainVerification(String emailDomain);
+
+    /**
+     * Verifies DNS TXT ownership for the tenant's claimed corporate email domain.
+     *
+     * @param emailDomain corporate email domain to verify
+     * @return verified domain status
+     */
+    IdpDomainChallengeResponse verifyDomainOwnership(String emailDomain);
 
     /**
      * Configures and associates an external Identity Provider with the tenant's Keycloak Organization.

@@ -2,7 +2,12 @@ package com.nextturn.infrastructure.security.keycloak;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nextturn.dto.auth.AuthTokenResponse;
+import com.nextturn.dto.auth.ConfigureIdpRequest;
+import com.nextturn.dto.auth.TenantIdpResponse;
+import com.nextturn.enums.IdpProviderType;
 import com.nextturn.enums.UserRole;
+import com.nextturn.exception.admin.AdminErrorCode;
+import com.nextturn.exception.admin.AdminException;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
 import com.nextturn.service.dashboard.DashboardStreamSessionService;
@@ -15,6 +20,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -31,6 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
@@ -401,5 +408,76 @@ class KeycloakTokenServiceTest {
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode())
                         .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
+    }
+
+    @Test
+    @DisplayName("configureOrganizationIdp should set trustEmail=false and dedicated firstBrokerLoginFlowAlias")
+    void configureOrganizationIdp_SetsTrustEmailFalseAndFirstBrokerFlow() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        IdpDiscoveryUrlValidator validator = new IdpDiscoveryUrlValidator(
+                host -> new InetAddress[]{InetAddress.getByName("142.250.190.46")}
+        );
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper, validator);
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://localhost:8180/admin/realms/nextturn/identity-provider/instances"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.alias").value("idp-clinic_sai_gon"))
+                .andExpect(jsonPath("$.trustEmail").value(false))
+                .andExpect(jsonPath("$.firstBrokerLoginFlowAlias").value(KeycloakTokenService.FIRST_BROKER_LOGIN_FLOW_ALIAS))
+                .andExpect(jsonPath("$.config.discoveryUrl").value("https://accounts.google.com/.well-known/openid-configuration"))
+                .andRespond(withStatus(HttpStatus.CREATED));
+        server.expect(requestTo("http://localhost:8180/admin/realms/nextturn/organizations/org-1/identity-providers"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withNoContent());
+        server.expect(requestTo("http://localhost:8180/admin/realms/nextturn/organizations/org-1/domains"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.name").value("clinic.vn"))
+                .andRespond(withNoContent());
+
+        ConfigureIdpRequest request = ConfigureIdpRequest.builder()
+                .providerType(IdpProviderType.OIDC)
+                .displayName("Clinic OIDC")
+                .clientId("client-1")
+                .clientSecret("secret-1")
+                .discoveryUrl("https://accounts.google.com/.well-known/openid-configuration")
+                .emailDomain("clinic.vn")
+                .build();
+
+        TenantIdpResponse response = service.configureOrganizationIdp("org-1", "clinic_sai_gon", request);
+
+        assertThat(response.getAlias()).isEqualTo("idp-clinic_sai_gon");
+        assertThat(response.getEmailDomains()).containsExactly("clinic.vn");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("configureOrganizationIdp should reject internal discoveryUrl with HTTP 400 and make zero Keycloak calls")
+    void configureOrganizationIdp_RejectsInternalDiscoveryUrlWithoutCallingKeycloak() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        ConfigureIdpRequest request = ConfigureIdpRequest.builder()
+                .providerType(IdpProviderType.OIDC)
+                .displayName("Malicious OIDC")
+                .clientId("client-1")
+                .clientSecret("secret-1")
+                .discoveryUrl("http://nextturn-backend:8080/api/v1/health")
+                .emailDomain("example-target-domain.invalid")
+                .build();
+
+        assertThatThrownBy(() -> service.configureOrganizationIdp("org-1", "clinic_sai_gon", request))
+                .isInstanceOf(AdminException.class)
+                .satisfies(ex -> {
+                    AdminException adminEx = (AdminException) ex;
+                    assertThat(adminEx.getCode()).isEqualTo(AdminErrorCode.IDP_DISCOVERY_URL_INVALID.code());
+                    assertThat(adminEx.getHttpStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                });
+
+        server.verify();
     }
 }

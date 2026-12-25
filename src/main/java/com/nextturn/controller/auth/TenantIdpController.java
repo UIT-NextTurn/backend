@@ -4,6 +4,8 @@ import com.nextturn.constant.AuthEndpointConstant;
 import com.nextturn.controller.BaseController;
 import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.auth.ConfigureIdpRequest;
+import com.nextturn.dto.auth.IdpDomainChallengeRequest;
+import com.nextturn.dto.auth.IdpDomainChallengeResponse;
 import com.nextturn.dto.auth.TenantIdpResponse;
 import com.nextturn.infrastructure.security.annotation.RequireTenantAdmin;
 import com.nextturn.service.auth.TenantIdpService;
@@ -39,6 +41,40 @@ public class TenantIdpController extends BaseController {
 
     public TenantIdpController(TenantIdpService idpService) {
         this.idpService = idpService;
+    }
+
+    @PostMapping("/domain/challenge")
+    @Operation(
+            summary = "Generate a DNS TXT ownership challenge for a corporate email domain",
+            description = "Claims a corporate email domain for the tenant and returns the DNS TXT record to publish before enabling SSO."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "DNS TXT challenge generated successfully"),
+            @ApiResponse(responseCode = "400", description = "Email domain is invalid, shared, or reserved"),
+            @ApiResponse(responseCode = "409", description = "Email domain is already claimed by another tenant")
+    })
+    public ResponseEntity<BaseResponse<IdpDomainChallengeResponse>> initiateDomainVerification(
+            @Valid @RequestBody IdpDomainChallengeRequest request
+    ) {
+        IdpDomainChallengeResponse response = idpService.initiateDomainVerification(request.getEmailDomain());
+        return ResponseEntity.ok(BaseResponse.ok("Domain ownership verification challenge generated", response));
+    }
+
+    @PostMapping("/domain/verify")
+    @Operation(
+            summary = "Verify DNS TXT ownership for a claimed corporate email domain",
+            description = "Queries DNS TXT records to confirm the tenant controls the claimed corporate email domain."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Email domain ownership verified successfully"),
+            @ApiResponse(responseCode = "400", description = "DNS TXT verification record not found or invalid domain"),
+            @ApiResponse(responseCode = "409", description = "Email domain is already claimed by another tenant")
+    })
+    public ResponseEntity<BaseResponse<IdpDomainChallengeResponse>> verifyDomainOwnership(
+            @Valid @RequestBody IdpDomainChallengeRequest request
+    ) {
+        IdpDomainChallengeResponse response = idpService.verifyDomainOwnership(request.getEmailDomain());
+        return ResponseEntity.ok(BaseResponse.ok("Domain ownership verified successfully", response));
     }
 
     @PostMapping

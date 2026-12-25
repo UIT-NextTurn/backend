@@ -59,22 +59,28 @@ public class KeycloakTokenService {
     /** Keycloak user attribute/claim linking a customer to {@code central__users.id}. */
     private static final String CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE = "central_user_id";
 
+    /** Dedicated Keycloak first-broker-login flow alias that prevents silent email-based account linking. */
+    public static final String FIRST_BROKER_LOGIN_FLOW_ALIAS = "nextturn-org-first-broker-login";
+
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final KeycloakProperties properties;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final IdpDiscoveryUrlValidator discoveryUrlValidator;
     private DashboardStreamSessionService streamSessionService;
 
     @Autowired
     public KeycloakTokenService(
             KeycloakProperties properties,
             RestClient.Builder restClientBuilder,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            @Autowired(required = false) IdpDiscoveryUrlValidator discoveryUrlValidator
     ) {
         this(properties,
                 (restClientBuilder != null ? restClientBuilder : RestClient.builder()).build(),
-                objectMapper);
+                objectMapper,
+                discoveryUrlValidator);
     }
 
     /**
@@ -83,13 +89,23 @@ public class KeycloakTokenService {
      * exercised offline without contacting a live Keycloak instance.
      */
     KeycloakTokenService(KeycloakProperties properties, RestClient restClient, ObjectMapper objectMapper) {
+        this(properties, restClient, objectMapper, new IdpDiscoveryUrlValidator());
+    }
+
+    KeycloakTokenService(
+            KeycloakProperties properties,
+            RestClient restClient,
+            ObjectMapper objectMapper,
+            IdpDiscoveryUrlValidator discoveryUrlValidator
+    ) {
         this.properties = properties;
         this.restClient = restClient != null ? restClient : RestClient.builder().build();
         this.objectMapper = objectMapper;
+        this.discoveryUrlValidator = discoveryUrlValidator != null ? discoveryUrlValidator : new IdpDiscoveryUrlValidator();
     }
 
     public KeycloakTokenService(KeycloakProperties properties, ObjectMapper objectMapper) {
-        this(properties, RestClient.builder(), objectMapper);
+        this(properties, RestClient.builder(), objectMapper, new IdpDiscoveryUrlValidator());
     }
 
     /**
@@ -1864,6 +1880,8 @@ public class KeycloakTokenService {
     }
 
     public TenantIdpResponse configureOrganizationIdp(String orgId, String tenantCode, ConfigureIdpRequest request) {
+        String validatedDiscoveryUrl = discoveryUrlValidator.validateIfPresent(request.getDiscoveryUrl());
+
         String adminToken = getServiceAccountToken();
         String alias = "idp-" + tenantCode;
 
@@ -1889,14 +1907,15 @@ public class KeycloakTokenService {
             idpPayload.put("displayName", request.getDisplayName());
             idpPayload.put("providerId", request.getProviderType().getKeycloakProviderId());
             idpPayload.put("enabled", true);
-            idpPayload.put("trustEmail", true);
+            idpPayload.put("trustEmail", false);
             idpPayload.put("storeToken", false);
+            idpPayload.put("firstBrokerLoginFlowAlias", FIRST_BROKER_LOGIN_FLOW_ALIAS);
 
             var configNode = objectMapper.createObjectNode();
             configNode.put("clientId", request.getClientId());
             configNode.put("clientSecret", request.getClientSecret());
-            if (request.getDiscoveryUrl() != null && !request.getDiscoveryUrl().isBlank()) {
-                configNode.put("discoveryUrl", request.getDiscoveryUrl().trim());
+            if (validatedDiscoveryUrl != null) {
+                configNode.put("discoveryUrl", validatedDiscoveryUrl);
             }
             idpPayload.set("config", configNode);
 

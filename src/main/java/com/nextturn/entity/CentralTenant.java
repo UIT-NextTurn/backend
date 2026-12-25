@@ -30,7 +30,8 @@ import java.time.LocalDateTime;
         uniqueConstraints = {
                 @UniqueConstraint(name = "uk_central__tenants_tenant_code", columnNames = "tenant_code"),
                 @UniqueConstraint(name = "uk_central__tenants_admin_email", columnNames = "admin_email"),
-                @UniqueConstraint(name = "uk_central__tenants_organisation_id", columnNames = "organisation_id")
+                @UniqueConstraint(name = "uk_central__tenants_organisation_id", columnNames = "organisation_id"),
+                @UniqueConstraint(name = "uk_central__tenants_idp_email_domain", columnNames = "idp_email_domain")
         },
         indexes = {
                 @Index(name = "idx_central__tenants_status", columnList = "status, is_deleted")
@@ -79,6 +80,15 @@ public class CentralTenant {
 
     @Column(name = "organisation_id", length = 36, unique = true)
     private String organisationId;
+
+    @Column(name = "idp_email_domain", length = 255, unique = true)
+    private String idpEmailDomain;
+
+    @Column(name = "idp_domain_verification_token", length = 128)
+    private String idpDomainVerificationToken;
+
+    @Column(name = "idp_domain_verified_at")
+    private LocalDateTime idpDomainVerifiedAt;
 
     @Column(name = "logo_url", length = 512)
     private String logoUrl;
