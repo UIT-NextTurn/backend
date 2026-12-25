@@ -84,4 +84,47 @@ class CorsConfigTest {
         assertThat(config).isNotNull();
         assertThat(config.getAllowedOriginPatterns()).containsExactly("https://app.nextturn.vn");
     }
+
+    @Test
+    void shouldDisableCredentialsAndUseExplicitHeadersForCustomerAuthRoutes() {
+        CorsConfig corsConfig = new CorsConfig();
+        ReflectionTestUtils.setField(corsConfig, "allowedOriginPatterns", List.of("https://app.nextturn.vn"));
+        ReflectionTestUtils.setField(corsConfig, "allowedHeaders", List.of("Origin", " Content-Type ", "X-Widget-Key"));
+        ReflectionTestUtils.setField(corsConfig, "allowedMethods", List.of("GET", "POST", "OPTIONS"));
+        ReflectionTestUtils.setField(corsConfig, "maxAge", 3600L);
+        ReflectionTestUtils.setField(corsConfig, "allowCredentials", true);
+
+        CorsConfigurationSource source = corsConfig.corsConfigurationSource();
+
+        for (String path : List.of("/api/v1/auth/customer/otp/send", "/api/v1/auth/customer/widget/sso")) {
+            CorsConfiguration config = source.getCorsConfiguration(new MockHttpServletRequest("OPTIONS", path));
+
+            assertThat(config).isNotNull();
+            assertThat(config.getAllowCredentials()).isFalse();
+            assertThat(config.getAllowedOriginPatterns()).containsExactly("*");
+            assertThat(config.getAllowedHeaders()).containsExactly("Origin", "Content-Type", "X-Widget-Key");
+            assertThat(config.getAllowedHeaders()).doesNotContain("*");
+            assertThat(config.getAllowedMethods()).containsExactly("GET", "POST", "OPTIONS");
+        }
+    }
+
+    @Test
+    void shouldStripWildcardOriginOnAnyRegisteredCorsRuleWhenCredentialsEnabled() {
+        CorsConfig corsConfig = new CorsConfig();
+        org.springframework.web.cors.UrlBasedCorsConfigurationSource source =
+                new org.springframework.web.cors.UrlBasedCorsConfigurationSource();
+
+        CorsConfiguration customConfig = new CorsConfiguration();
+        customConfig.setAllowCredentials(true);
+        customConfig.setAllowedOriginPatterns(List.of("*", "https://trusted.nextturn.vn"));
+        customConfig.setAllowedOrigins(List.of("*", "https://trusted.nextturn.vn"));
+
+        corsConfig.registerCorsConfiguration(source, "/api/v1/auth/customer/**", customConfig);
+        CorsConfiguration registered = source.getCorsConfiguration(
+                new MockHttpServletRequest("POST", "/api/v1/auth/customer/otp/send"));
+
+        assertThat(registered).isNotNull();
+        assertThat(registered.getAllowedOriginPatterns()).containsExactly("https://trusted.nextturn.vn");
+        assertThat(registered.getAllowedOrigins()).containsExactly("https://trusted.nextturn.vn");
+    }
 }

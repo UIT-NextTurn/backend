@@ -43,13 +43,6 @@ public class CorsConfig {
 
         List<String> trimmedOrigins = allowedOriginPatterns == null ? List.of() :
                 allowedOriginPatterns.stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
-        if (credentialsEnabled && trimmedOrigins.contains("*")) {
-            LogContract.warn(log, LogDomain.SECURITY, "cors_wildcard_with_credentials_rejected")
-                    .outcome(LogOutcome.REJECTED)
-                    .reason("Wildcard '*' origin is prohibited when credentials are enabled")
-                    .emit();
-            trimmedOrigins = trimmedOrigins.stream().filter(origin -> !"*".equals(origin)).toList();
-        }
         List<String> trimmedHeaders = allowedHeaders == null ? List.of() :
                 allowedHeaders.stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
         List<String> trimmedMethods = allowedMethods == null ? List.of() :
@@ -60,19 +53,54 @@ public class CorsConfig {
         config.setAllowedMethods(trimmedMethods);
         config.setMaxAge(maxAge);
 
-        // Widget endpoints embedded in external websites must allow cross-origin requests
-        // Domain whitelist validation is enforced at application layer (REQ-AUTH-06)
+        // Widget endpoints embedded in external websites allow cross-origin JSON requests with X-Widget-Key
+        // without browser cookies/credentials; domain whitelist validation is enforced at application layer (REQ-AUTH-06).
         CorsConfiguration widgetConfig = new CorsConfiguration();
-        widgetConfig.setAllowCredentials(true);
+        widgetConfig.setAllowCredentials(false);
         widgetConfig.setAllowedOriginPatterns(List.of("*"));
-        widgetConfig.setAllowedHeaders(List.of("*"));
+        widgetConfig.setAllowedHeaders(trimmedHeaders);
         widgetConfig.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
         widgetConfig.setMaxAge(maxAge);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/api/v1/auth/customer/**", widgetConfig);
-        source.registerCorsConfiguration("/**", config);
+        registerCorsConfiguration(source, "/api/v1/auth/customer/**", widgetConfig);
+        registerCorsConfiguration(source, "/**", config);
         return source;
+    }
+
+    void registerCorsConfiguration(UrlBasedCorsConfigurationSource source, String pattern, CorsConfiguration config) {
+        sanitizeWildcardWithCredentials(config);
+        source.registerCorsConfiguration(pattern, config);
+    }
+
+    private void sanitizeWildcardWithCredentials(CorsConfiguration config) {
+        if (!Boolean.TRUE.equals(config.getAllowCredentials())) {
+            return;
+        }
+        List<String> originPatterns = config.getAllowedOriginPatterns();
+        if (originPatterns != null && originPatterns.stream().anyMatch(origin -> "*".equals(origin.trim()))) {
+            LogContract.warn(log, LogDomain.SECURITY, "cors_wildcard_with_credentials_rejected")
+                    .outcome(LogOutcome.REJECTED)
+                    .reason("Wildcard '*' origin is prohibited when credentials are enabled")
+                    .emit();
+            config.setAllowedOriginPatterns(
+                    originPatterns.stream()
+                            .filter(origin -> !"*".equals(origin.trim()))
+                            .toList()
+            );
+        }
+        List<String> origins = config.getAllowedOrigins();
+        if (origins != null && origins.stream().anyMatch(origin -> "*".equals(origin.trim()))) {
+            LogContract.warn(log, LogDomain.SECURITY, "cors_wildcard_with_credentials_rejected")
+                    .outcome(LogOutcome.REJECTED)
+                    .reason("Wildcard '*' origin is prohibited when credentials are enabled")
+                    .emit();
+            config.setAllowedOrigins(
+                    origins.stream()
+                            .filter(origin -> !"*".equals(origin.trim()))
+                            .toList()
+            );
+        }
     }
 
     @Bean

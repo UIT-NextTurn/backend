@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -36,7 +37,9 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -233,5 +236,27 @@ class CustomerAuthControllerTest {
                 .andExpect(jsonPath("$.status").value(200))
                 .andExpect(jsonPath("$.data.accessToken").value("mock-widget-sso-access-token"))
                 .andExpect(jsonPath("$.data.userId").value("usr-sso-999"));
+    }
+
+    @Test
+    @DisplayName("OPTIONS /api/v1/auth/customer/otp/send - Should not emit Access-Control-Allow-Credentials for untrusted origins")
+    void corsPreflightOnCustomerOtpSendShouldNotAllowCredentials() throws Exception {
+        mockMvc.perform(options("/api/v1/auth/customer/otp/send")
+                        .header(HttpHeaders.ORIGIN, "https://untrusted-marker.invalid")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "Content-Type, X-Widget-Key"))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+
+    @Test
+    @DisplayName("OPTIONS /api/v1/auth/customer/otp/send - Should reject disallowed request headers")
+    void corsPreflightOnCustomerOtpSendShouldRejectDisallowedHeader() throws Exception {
+        mockMvc.perform(options("/api/v1/auth/customer/otp/send")
+                        .header(HttpHeaders.ORIGIN, "https://untrusted-marker.invalid")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "X-Disallowed-Header"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
     }
 }
