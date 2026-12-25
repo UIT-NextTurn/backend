@@ -1,5 +1,6 @@
 package com.nextturn.service.auth;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nextturn.dto.auth.AuthTokenResponse;
 import com.nextturn.dto.auth.CustomerOtpResponse;
 import com.nextturn.dto.auth.CustomerSendOtpRequest;
@@ -13,6 +14,7 @@ import com.nextturn.enums.UserRole;
 import com.nextturn.enums.UserStatus;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
+import com.nextturn.infrastructure.security.keycloak.KeycloakProperties;
 import com.nextturn.infrastructure.security.keycloak.KeycloakTokenService;
 import com.nextturn.repository.auth.CentralAllowedDomainRepository;
 import com.nextturn.repository.auth.CentralTenantRepository;
@@ -21,13 +23,20 @@ import com.nextturn.service.auth.impl.CustomerAuthServiceImpl;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,6 +46,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 @ExtendWith(MockitoExtension.class)
 class CustomerAuthServiceTest {
@@ -577,5 +589,172 @@ class CustomerAuthServiceTest {
         assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request))
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.WIDGET_SIGNATURE_EXPIRED.code()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUPERADMIN", "TENANT_ADMIN", "COUNTER_STAFF"})
+    @DisplayName("Widget SSO must reject privileged Keycloak accounts without calling PUT /users, POST /role-mappings, or PUT /reset-password")
+    void shouldRejectPrivilegedKeycloakAccountsInWidgetSso(String privilegedRole) throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        KeycloakProperties properties = new KeycloakProperties(
+                "nextturn-backend",
+                "secret-123",
+                "nextturn",
+                "http://localhost:8180",
+                "http://localhost:8180/realms/nextturn",
+                "http://localhost:8180/realms/nextturn/protocol/openid-connect/certs"
+        );
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService realKeycloakService = new KeycloakTokenService(properties, builder, objectMapper);
+        CustomerAuthServiceImpl serviceWithRealKeycloak = new CustomerAuthServiceImpl(
+                centralUserRepository,
+                otpService,
+                realKeycloakService,
+                centralTenantRepository,
+                centralAllowedDomainRepository,
+                null
+        );
+
+        String widgetKey = "nt_pub_tenanta";
+        String widgetSecret = "nt_sec_tenanta_secret";
+        String email = "test-" + privilegedRole.toLowerCase() + "@example.invalid";
+        long nowSeconds = Instant.now().getEpochSecond();
+
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-a")
+                .tenantCode("tenant-a")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey(widgetSecret)
+                .build();
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+        when(centralUserRepository.findByEmailIgnoreCaseAndIsDeletedFalse(email))
+                .thenReturn(Optional.empty());
+        when(centralUserRepository.save(any(CentralUser.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        String tokenUrl = "http://localhost:8180/realms/nextturn/protocol/openid-connect/token";
+        String adminUsersUrl = "http://localhost:8180/admin/realms/nextturn/users";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-priv-sso",
+                "username", email,
+                "email", email,
+                "enabled", true,
+                "emailVerified", false,
+                "requiredActions", List.of("CONFIGURE_TOTP")
+        ));
+        String roleMappingsJson = objectMapper.writeValueAsString(Map.of(
+                "clientMappings", Map.of(
+                        "nextturn-backend", Map.of(
+                                "mappings", List.of(Map.of("name", privilegedRole))
+                        )
+                )
+        ));
+
+        server.expect(requestTo(tokenUrl))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(adminUsersUrl + "?email=" + email + "&exact=true&briefRepresentation=false"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(adminUsersUrl + "/kc-priv-sso/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(roleMappingsJson, MediaType.APPLICATION_JSON));
+
+        String canonical = CustomerAuthServiceImpl.buildCanonicalWidgetPayload(
+                widgetKey, "", email, "", "Inert Test", nowSeconds
+        );
+        String signature = CustomerAuthServiceImpl.computeHmacSha256Hex(canonical, widgetSecret);
+
+        CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
+                .email(email)
+                .fullName("Inert Test")
+                .timestamp(nowSeconds)
+                .signature(signature)
+                .build();
+
+        assertThatThrownBy(() -> serviceWithRealKeycloak.authenticateWidgetSso(request, widgetKey, null, null))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.ROLE_NOT_PERMITTED.code()));
+
+        // Verifies no PUT /users/{id}, POST /role-mappings, or PUT /reset-password calls were made.
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUPERADMIN", "TENANT_ADMIN", "COUNTER_STAFF"})
+    @DisplayName("Customer OTP verification must reject privileged Keycloak accounts without calling PUT /users, POST /role-mappings, or PUT /reset-password")
+    void shouldRejectPrivilegedKeycloakAccountsInVerifyOtp(String privilegedRole) throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        KeycloakProperties properties = new KeycloakProperties(
+                "nextturn-backend",
+                "secret-123",
+                "nextturn",
+                "http://localhost:8180",
+                "http://localhost:8180/realms/nextturn",
+                "http://localhost:8180/realms/nextturn/protocol/openid-connect/certs"
+        );
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService realKeycloakService = new KeycloakTokenService(properties, builder, objectMapper);
+        CustomerAuthServiceImpl serviceWithRealKeycloak = new CustomerAuthServiceImpl(
+                centralUserRepository,
+                otpService,
+                realKeycloakService,
+                centralTenantRepository,
+                centralAllowedDomainRepository,
+                null
+        );
+
+        String email = "otp-" + privilegedRole.toLowerCase() + "@example.invalid";
+        CentralUser existingUser = CentralUser.builder()
+                .id("usr-priv-otp")
+                .email(email)
+                .fullName("Privileged Account")
+                .status(UserStatus.ACTIVE)
+                .build();
+        when(centralUserRepository.findByEmailIgnoreCaseAndIsDeletedFalse(email))
+                .thenReturn(Optional.of(existingUser));
+
+        String tokenUrl = "http://localhost:8180/realms/nextturn/protocol/openid-connect/token";
+        String adminUsersUrl = "http://localhost:8180/admin/realms/nextturn/users";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-priv-otp",
+                "username", email,
+                "email", email,
+                "enabled", true,
+                "emailVerified", false,
+                "requiredActions", List.of("UPDATE_PASSWORD")
+        ));
+        String roleMappingsJson = objectMapper.writeValueAsString(Map.of(
+                "realmMappings", List.of(Map.of("name", privilegedRole))
+        ));
+
+        server.expect(requestTo(tokenUrl))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(adminUsersUrl + "?email=" + email + "&exact=true&briefRepresentation=false"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(adminUsersUrl + "/kc-priv-otp/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(roleMappingsJson, MediaType.APPLICATION_JSON));
+
+        CustomerVerifyOtpRequest request = CustomerVerifyOtpRequest.builder()
+                .email(email)
+                .otp("123456")
+                .build();
+
+        assertThatThrownBy(() -> serviceWithRealKeycloak.verifyOtp(request))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.ROLE_NOT_PERMITTED.code()));
+
+        verify(otpService).verifyOtp(email, "123456");
+        // Verifies no PUT /users/{id}, POST /role-mappings, or PUT /reset-password calls were made.
+        server.verify();
     }
 }

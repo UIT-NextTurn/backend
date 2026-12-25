@@ -42,6 +42,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -451,6 +452,8 @@ public class KeycloakTokenService {
                     return null;
                 }
 
+                assertNotPrivilegedKeycloakUser(adminToken, keycloakId, normalizedEmail);
+
                 if (needsCustomerUpdate(existingUser, hasCentralUserId, centralUserId)) {
                     JsonNode fullUser = getKeycloakUser(adminToken, keycloakId);
                     JsonNode base = fullUser != null ? fullUser : existingUser;
@@ -582,6 +585,111 @@ public class KeycloakTokenService {
                     .emit();
         }
         return null;
+    }
+
+    private void assertNotPrivilegedKeycloakUser(String adminToken, String keycloakUserId, String normalizedEmail) {
+        List<String> existingRoles = fetchKeycloakUserRoles(adminToken, keycloakUserId);
+        List<String> privilegedRoles = existingRoles.stream()
+                .filter(this::isPrivilegedCustomerRole)
+                .toList();
+        if (!privilegedRoles.isEmpty()) {
+            LogContract.warn(log, LogDomain.SECURITY, "customer_auth_privileged_account_rejected")
+                    .outcome(LogOutcome.REJECTED)
+                    .entity("user", keycloakUserId)
+                    .email(normalizedEmail)
+                    .field("roles", privilegedRoles)
+                    .emit();
+            throw new AuthException(AuthErrorCode.ROLE_NOT_PERMITTED,
+                    "Privileged staff or administrator accounts are not permitted to authenticate as customers");
+        }
+    }
+
+    private List<String> fetchKeycloakUserRoles(String adminToken, String keycloakUserId) {
+        try {
+            String response = restClient.get()
+                    .uri(properties.adminUsersEndpoint() + "/" + keycloakUserId + "/role-mappings")
+                    .header("Authorization", "Bearer " + adminToken)
+                    .retrieve()
+                    .body(String.class);
+
+            if (response == null || response.isBlank()) {
+                LogContract.warn(log, LogDomain.SECURITY, "customer_keycloak_role_lookup_failed")
+                        .outcome(LogOutcome.FAILED)
+                        .entity("user", keycloakUserId)
+                        .reason("Empty role mappings response from Keycloak")
+                        .emit();
+                throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                        "Unable to verify Keycloak role mappings for customer authentication");
+            }
+
+            JsonNode root = objectMapper.readTree(response);
+            if (root == null || !root.isObject()) {
+                LogContract.warn(log, LogDomain.SECURITY, "customer_keycloak_role_lookup_failed")
+                        .outcome(LogOutcome.FAILED)
+                        .entity("user", keycloakUserId)
+                        .reason("Malformed role mappings response from Keycloak")
+                        .emit();
+                throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                        "Unable to verify Keycloak role mappings for customer authentication");
+            }
+
+            List<String> roles = new ArrayList<>();
+            extractRoleNamesFromMappingsArray(root.path("realmMappings"), roles);
+
+            JsonNode clientMappings = root.path("clientMappings");
+            if (clientMappings.isObject()) {
+                Iterator<JsonNode> clientNodes = clientMappings.elements();
+                while (clientNodes.hasNext()) {
+                    JsonNode clientNode = clientNodes.next();
+                    extractRoleNamesFromMappingsArray(clientNode.path("mappings"), roles);
+                }
+            }
+            return roles;
+        } catch (AuthException ex) {
+            throw ex;
+        } catch (RestClientResponseException ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "customer_keycloak_role_lookup_failed")
+                    .outcome(LogOutcome.FAILED)
+                    .entity("user", keycloakUserId)
+                    .field("httpStatus", ex.getStatusCode())
+                    .emit();
+            throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                    "Unable to verify Keycloak role mappings for customer authentication");
+        } catch (Exception ex) {
+            LogContract.warn(log, LogDomain.SECURITY, "customer_keycloak_role_lookup_failed")
+                    .outcome(LogOutcome.FAILED)
+                    .entity("user", keycloakUserId)
+                    .cause(ex)
+                    .emit();
+            throw new AuthException(AuthErrorCode.KEYCLOAK_UNAVAILABLE,
+                    "Unable to verify Keycloak role mappings for customer authentication");
+        }
+    }
+
+    private void extractRoleNamesFromMappingsArray(JsonNode mappingsArray, List<String> roles) {
+        if (mappingsArray == null || !mappingsArray.isArray()) {
+            return;
+        }
+        for (JsonNode mapping : mappingsArray) {
+            String roleName = mapping.path("name").asText(null);
+            if (roleName != null && !roleName.isBlank()) {
+                String trimmed = roleName.trim();
+                if (!roles.contains(trimmed)) {
+                    roles.add(trimmed);
+                }
+            }
+        }
+    }
+
+    private boolean isPrivilegedCustomerRole(String rawRole) {
+        if (rawRole == null || rawRole.isBlank()) {
+            return false;
+        }
+        String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+        if (normalized.startsWith(KeycloakClaimConstant.ROLE_PREFIX)) {
+            normalized = normalized.substring(KeycloakClaimConstant.ROLE_PREFIX.length());
+        }
+        return UserRole.MANAGEMENT_ROLES.contains(normalized);
     }
 
     private boolean needsCustomerUpdate(JsonNode user, boolean hasCentralUserId, String centralUserId) {
@@ -733,6 +841,8 @@ public class KeycloakTokenService {
                 throw new AuthException(AuthErrorCode.INVALID_CREDENTIALS,
                         "Customer identity in Keycloak is missing its user identifier");
             }
+
+            assertNotPrivilegedKeycloakUser(adminToken, keycloakUserId, normalizedEmail);
 
             // 3. Set a fresh, cryptographically random ephemeral password for this login only.
             String ephemeralPassword = generateEphemeralPassword();
@@ -922,6 +1032,18 @@ public class KeycloakTokenService {
             }
 
             List<String> roles = extractRoles(payload);
+            List<String> privilegedRoles = roles.stream()
+                    .filter(this::isPrivilegedCustomerRole)
+                    .toList();
+            if (!privilegedRoles.isEmpty()) {
+                LogContract.warn(log, LogDomain.SECURITY, "customer_token_privileged_role_rejected")
+                        .outcome(LogOutcome.REJECTED)
+                        .entity("user", subject)
+                        .field("roles", roles)
+                        .emit();
+                throw new AuthException(AuthErrorCode.ROLE_NOT_PERMITTED,
+                        "Privileged staff or administrator accounts are not permitted to authenticate as customers");
+            }
             if (!roles.contains(UserRole.END_USER_VALUE)) {
                 LogContract.warn(log, LogDomain.SECURITY, "customer_token_role_missing")
                         .outcome(LogOutcome.REJECTED)

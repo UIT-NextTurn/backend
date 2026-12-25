@@ -9,6 +9,8 @@ import com.nextturn.service.dashboard.DashboardStreamSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -304,6 +306,12 @@ class KeycloakTokenServiceTest {
         server.expect(requestTo(searchByEmail))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-123/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer admin-token"))
+                .andRespond(withSuccess(
+                        "{\"clientMappings\":{\"nextturn-backend\":{\"mappings\":[{\"name\":\"END_USER\"}]}}}",
+                        MediaType.APPLICATION_JSON));
         server.expect(requestTo(ADMIN_USERS_URL + "/kc-123/reset-password"))
                 .andExpect(method(HttpMethod.PUT))
                 .andExpect(header("Authorization", "Bearer admin-token"))
@@ -355,6 +363,12 @@ class KeycloakTokenServiceTest {
                 .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo(searchByEmail))
                 .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-123/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer admin-token"))
+                .andRespond(withSuccess(
+                        "{\"clientMappings\":{\"nextturn-backend\":{\"mappings\":[{\"name\":\"END_USER\"}]}}}",
+                        MediaType.APPLICATION_JSON));
         server.expect(requestTo(ADMIN_USERS_URL + "/kc-123/reset-password"))
                 .andExpect(method(HttpMethod.PUT))
                 .andRespond(withStatus(HttpStatus.NO_CONTENT));
@@ -401,5 +415,185 @@ class KeycloakTokenServiceTest {
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode())
                         .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUPERADMIN", "ROLE_SUPERADMIN", "TENANT_ADMIN", "COUNTER_STAFF"})
+    @DisplayName("syncCustomerIdentity should reject privileged Keycloak accounts without updating user or assigning END_USER")
+    void syncCustomerIdentity_RejectsPrivilegedAccountsWithoutMutation(String privilegedRole) throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String email = "privileged@example.invalid";
+        String searchByEmail = ADMIN_USERS_URL + "?email=" + email + "&exact=true&briefRepresentation=false";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-priv-1",
+                "username", email,
+                "email", email,
+                "enabled", true,
+                "emailVerified", false,
+                "requiredActions", List.of("UPDATE_PASSWORD")
+        ));
+        String roleMappingsJson = objectMapper.writeValueAsString(Map.of(
+                "realmMappings", List.of(Map.of("name", privilegedRole))
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-priv-1/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer admin-token"))
+                .andRespond(withSuccess(roleMappingsJson, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> service.syncCustomerIdentity(email, "Privileged User", "central-priv-1"))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.ROLE_NOT_PERMITTED.code()));
+
+        // MockRestServiceServer verifies no unexpected PUT /users/{id} or POST /role-mappings calls occurred.
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("syncCustomerIdentity should fail closed with KEYCLOAK_UNAVAILABLE when role-mappings lookup fails")
+    void syncCustomerIdentity_FailsClosedWhenRoleMappingsLookupFails() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String email = "user@example.invalid";
+        String searchByEmail = ADMIN_USERS_URL + "?email=" + email + "&exact=true&briefRepresentation=false";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-err-1",
+                "username", email,
+                "email", email,
+                "enabled", true,
+                "emailVerified", false,
+                "requiredActions", List.of("UPDATE_PASSWORD")
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-err-1/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+
+        assertThatThrownBy(() -> service.syncCustomerIdentity(email, "Some User", "central-err-1"))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
+
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUPERADMIN", "ROLE_SUPERADMIN", "TENANT_ADMIN", "COUNTER_STAFF"})
+    @DisplayName("issueCustomerTokens should reject privileged Keycloak accounts without calling reset-password")
+    void issueCustomerTokens_RejectsPrivilegedAccountsWithoutPasswordReset(String privilegedRole) throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String email = "staff@example.invalid";
+        String searchByEmail = ADMIN_USERS_URL + "?email=" + email + "&exact=true&briefRepresentation=false";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-priv-2",
+                "username", email,
+                "email", email,
+                "enabled", true
+        ));
+        String roleMappingsJson = objectMapper.writeValueAsString(Map.of(
+                "clientMappings", Map.of(
+                        "nextturn-backend", Map.of(
+                                "mappings", List.of(
+                                        Map.of("name", "END_USER"),
+                                        Map.of("name", privilegedRole)
+                                )
+                        )
+                )
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-priv-2/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer admin-token"))
+                .andRespond(withSuccess(roleMappingsJson, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> service.issueCustomerTokens(email, "central-priv-2"))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.ROLE_NOT_PERMITTED.code()));
+
+        // MockRestServiceServer verifies PUT /reset-password and POST /token (password grant) were never called.
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("issueCustomerTokens should fail closed with KEYCLOAK_UNAVAILABLE when role-mappings lookup fails")
+    void issueCustomerTokens_FailsClosedWhenRoleMappingsLookupFails() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String email = "staff@example.invalid";
+        String searchByEmail = ADMIN_USERS_URL + "?email=" + email + "&exact=true&briefRepresentation=false";
+        String userJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-err-2",
+                "username", email,
+                "email", email,
+                "enabled", true
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + userJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-err-2/role-mappings"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+        assertThatThrownBy(() -> service.issueCustomerTokens(email, "central-err-2"))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
+
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUPERADMIN", "ROLE_SUPERADMIN", "TENANT_ADMIN", "COUNTER_STAFF"})
+    @DisplayName("parseAndValidateCustomerToken should reject tokens carrying any privileged role even when END_USER is present")
+    void parseAndValidateCustomerToken_RejectsPrivilegedRoles(String privilegedRole) throws Exception {
+        String userJwt = createRawJwt(Map.of(
+                "sub", "kc-priv-sub",
+                "email", "privileged@example.invalid",
+                "central_user_id", "central-priv-3",
+                "resource_access", Map.of(
+                        "nextturn-backend", Map.of("roles", List.of("END_USER", privilegedRole))
+                )
+        ));
+
+        assertThatThrownBy(() -> tokenService.parseAndValidateCustomerToken(
+                userJwt, "refresh-priv-token", null, 300L, 2592000L, "Bearer",
+                "central-priv-3", "privileged@example.invalid"))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode())
+                        .isEqualTo(AuthErrorCode.ROLE_NOT_PERMITTED.code()));
     }
 }
