@@ -19,6 +19,7 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
@@ -158,6 +159,100 @@ class EndpointSecurityIntegrationTest {
                 .andExpect(content().string("tenant:hospital_a"));
     }
 
+    @Test
+    @DisplayName("Ticket endpoints (/api/v1/tickets, /api/v1/tickets/{ticketIdOrCode}) require facility staff roles and enforce tenant isolation")
+    void ticketEndpointsSecurityRules() throws Exception {
+        AbstractAuthenticationToken endUserWithoutTenantAuth = authenticationConverter.convert(
+                createMockJwt("END_USER", "customer@gmail.com", null)
+        );
+        AbstractAuthenticationToken endUserWithTenantAuth = authenticationConverter.convert(
+                createMockJwt("END_USER", "customer@clinic1.com", "clinic1")
+        );
+        AbstractAuthenticationToken superAdminAuth = authenticationConverter.convert(
+                createMockJwt("SUPERADMIN", "sa@nextturn.com", null)
+        );
+        AbstractAuthenticationToken counterStaffAuth = authenticationConverter.convert(
+                createMockJwt("COUNTER_STAFF", "staff@clinic1.com", "clinic1")
+        );
+        AbstractAuthenticationToken tenantAdminAuth = authenticationConverter.convert(
+                createMockJwt("TENANT_ADMIN", "admin@clinic1.com", "clinic1")
+        );
+
+        // 1. Unauthenticated -> 401 Unauthorized
+        mockMvc.perform(get("/api/v1/tickets").header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1").header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isUnauthorized());
+
+        // 2. END_USER without tenant_code targeting another tenant via X-Tenant-Code -> 403 Forbidden
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(endUserWithoutTenantAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(endUserWithoutTenantAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+
+        // 3. END_USER with tenant_code -> 403 Forbidden
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(endUserWithTenantAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(endUserWithTenantAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isForbidden());
+
+        // 4. SUPERADMIN -> 403 Forbidden (staff-only endpoints)
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(superAdminAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(superAdminAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isForbidden());
+
+        // 5. COUNTER_STAFF -> 200 OK for own tenant (with or without header), 403 for cross-tenant header
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(counterStaffAuth)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("tickets:clinic1"));
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(counterStaffAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("ticket:tkt-canary-1:clinic1"));
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(counterStaffAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(counterStaffAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+
+        // 6. TENANT_ADMIN -> 200 OK for own tenant, 403 for cross-tenant header
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(tenantAdminAuth))
+                        .header("X-Tenant-Code", "clinic1"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("tickets:clinic1"));
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(tenantAdminAuth)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("ticket:tkt-canary-1:clinic1"));
+        mockMvc.perform(get("/api/v1/tickets")
+                        .with(authentication(tenantAdminAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tickets/tkt-canary-1")
+                        .with(authentication(tenantAdminAuth))
+                        .header("X-Tenant-Code", "victim-tenant"))
+                .andExpect(status().isForbidden());
+    }
+
     private Jwt createMockJwt(String role, String email, String tenantCode) {
         var jwtBuilder = Jwt.withTokenValue("mock-jwt-token")
                 .header("alg", "RS256")
@@ -218,6 +313,16 @@ class EndpointSecurityIntegrationTest {
         @GetMapping("/api/v1/customer/tickets")
         public ResponseEntity<String> customerTickets() {
             return ResponseEntity.ok("customer-tickets-ok");
+        }
+
+        @GetMapping("/api/v1/tickets")
+        public ResponseEntity<String> staffTickets() {
+            return ResponseEntity.ok("tickets:" + TenantContextHolder.getTenantCode());
+        }
+
+        @GetMapping("/api/v1/tickets/{ticketIdOrCode}")
+        public ResponseEntity<String> staffTicketDetail(@PathVariable String ticketIdOrCode) {
+            return ResponseEntity.ok("ticket:" + ticketIdOrCode + ":" + TenantContextHolder.getTenantCode());
         }
     }
 }
