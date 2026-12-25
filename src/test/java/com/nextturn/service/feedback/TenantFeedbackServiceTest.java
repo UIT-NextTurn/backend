@@ -279,4 +279,59 @@ class TenantFeedbackServiceTest {
                 .containsEntry(2, 1L)
                 .containsEntry(1, 1L);
     }
+
+    @Test
+    @DisplayName("Feedback survey email HTML-escapes customer_name, service_name, tenant_name and sanitizes unsafe feedback_url")
+    void dispatchFeedbackSurvey_HtmlEscapesVariablesAndSanitizesUrl() throws Exception {
+        TenantService service = TenantService.builder().id("srv-1").serviceName("Khám <i>Tổng quát & Nhi</i>").build();
+        TenantAppointment appointment = TenantAppointment.builder()
+                .id("apt-1")
+                .appointmentCode("APT-20261123-0099")
+                .customerEmail("customer@example.com")
+                .build();
+        LocalDateTime now = LocalDateTime.now(FIXED_CLOCK);
+        TenantQueueTicket ticket = TenantQueueTicket.builder()
+                .id("tkt-99")
+                .ticketCode("A-099")
+                .service(service)
+                .appointment(appointment)
+                .customerName("<b>Nguyễn Văn Khảo Sát</b>")
+                .status(TicketStatus.COMPLETED)
+                .completedAt(now)
+                .feedbackToken("tok-safe-99")
+                .build();
+
+        when(centralTenantRepository.findByTenantCodeIgnoreCaseAndIsDeletedFalse(TENANT_CODE))
+                .thenReturn(Optional.of(CentralTenant.builder()
+                        .tenantCode(TENANT_CODE)
+                        .tenantName("Phòng khám <u>Alpha & Co</u>")
+                        .build()));
+        when(emailService.isConfigured()).thenReturn(true);
+
+        // Simulate unsafe frontendBaseUrl scheme to verify URL sanitization
+        var baseUrlField = TenantFeedbackServiceImpl.class.getDeclaredField("frontendBaseUrl");
+        baseUrlField.setAccessible(true);
+        baseUrlField.set(feedbackService, "javascript:alert(1)");
+
+        feedbackService.dispatchFeedbackSurvey(TENANT_CODE, ticket);
+
+        ArgumentCaptor<String> subjectCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> htmlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendHtmlEmailAsync(eq("customer@example.com"), subjectCaptor.capture(), htmlCaptor.capture());
+
+        assertThat(subjectCaptor.getValue())
+                .contains("Phòng khám <u>Alpha & Co</u>")
+                .doesNotContain("&lt;u&gt;");
+
+        String html = htmlCaptor.getValue();
+        assertThat(html)
+                .doesNotContain("<b>Nguyễn Văn Khảo Sát</b>")
+                .doesNotContain("<i>Tổng quát & Nhi</i>")
+                .doesNotContain("<u>Alpha & Co</u>")
+                .doesNotContain("javascript:alert(1)")
+                .contains("&lt;b&gt;Nguyễn Văn Khảo Sát&lt;/b&gt;")
+                .contains("Khám &lt;i&gt;Tổng quát &amp; Nhi&lt;/i&gt;")
+                .contains("Phòng khám &lt;u&gt;Alpha &amp; Co&lt;/u&gt;")
+                .contains("href=\"#\"");
+    }
 }

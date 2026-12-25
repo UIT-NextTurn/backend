@@ -38,6 +38,7 @@ import java.time.LocalTime;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -266,5 +267,51 @@ class PublicAppointmentControllerTest {
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slotId").value("slot-new-99"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/public/appointments - Should reject customerName containing '<' or '>' with 400 Bad Request")
+    void shouldRejectCustomerNameContainingHtmlAngleBrackets() throws Exception {
+        CreateAppointmentRequest request = CreateAppointmentRequest.builder()
+                .slotId("slot-1")
+                .holdingToken("hold-tok-123")
+                .customerName("<b>Nguyễn Văn Marker</b>")
+                .customerPhone("0901234567")
+                .customerEmail("khach@example.com")
+                .build();
+
+        mockMvc.perform(post("/api/v1/public/appointments")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+
+        verify(appointmentService, never()).createAppointment(any(CreateAppointmentRequest.class), any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/public/appointments/{id}/cancel - Accepts inert HTML marker in cancellationReason for downstream HTML escaping")
+    void shouldAcceptCancellationReasonWithInertHtmlMarkerForEscapedEmailRendering() throws Exception {
+        AppointmentResponse mockResponse = AppointmentResponse.builder()
+                .id("apt-uuid-01")
+                .appointmentCode("APT-20261125-0001")
+                .status(AppointmentStatus.CANCELLED)
+                .cancellationReason("<u>Bận đột xuất</u>")
+                .build();
+
+        when(appointmentService.cancelAppointment(eq("apt-uuid-01"), any(CancelAppointmentRequest.class), any(), eq(false)))
+                .thenReturn(mockResponse);
+
+        CancelAppointmentRequest request = CancelAppointmentRequest.builder()
+                .customerPhone("0901234567")
+                .cancellationReason("<u>Bận đột xuất</u>")
+                .build();
+
+        mockMvc.perform(post("/api/v1/public/appointments/apt-uuid-01/cancel")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
     }
 }

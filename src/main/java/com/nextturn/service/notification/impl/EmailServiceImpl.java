@@ -4,6 +4,7 @@ import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import com.nextturn.service.notification.EmailService;
+import com.nextturn.util.HtmlEscapeUtil;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
@@ -326,7 +327,7 @@ public class EmailServiceImpl implements EmailService {
 
             String result = template;
             for (Map.Entry<String, String> entry : variables.entrySet()) {
-                result = result.replace("{{" + entry.getKey() + "}}", entry.getValue() != null ? entry.getValue() : "");
+                result = result.replace("{{" + entry.getKey() + "}}", HtmlEscapeUtil.escape(entry.getValue()));
             }
             return result;
         } catch (Exception ex) {
@@ -349,12 +350,12 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Your NextTurn verification code is: <strong>" + otpCode + "</strong> (valid for " + minutes + " minutes).</p>";
+        return "<p>Your NextTurn verification code is: <strong>" + HtmlEscapeUtil.escape(otpCode) + "</strong> (valid for " + minutes + " minutes).</p>";
     }
 
     private String buildTenantAdminActivationHtmlTemplate(String email, String tenantName, String activationLink) {
         String facility = (tenantName != null && !tenantName.isBlank()) ? tenantName : "Cơ sở của bạn";
-        String link = (activationLink != null && !activationLink.isBlank()) ? activationLink : "#";
+        String link = HtmlEscapeUtil.sanitizeHttpUrl(activationLink);
         Map<String, String> variables = Map.of(
                 "email", email != null ? email : "",
                 "tenantName", facility,
@@ -364,13 +365,15 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Xin chào " + email + ", cơ sở " + facility + " đã được tạo. Vui lòng kích hoạt tài khoản tại: <a href=\"" + link + "\">" + link + "</a></p>";
+        String escapedLink = HtmlEscapeUtil.escape(link);
+        return "<p>Xin chào " + HtmlEscapeUtil.escape(email) + ", cơ sở " + HtmlEscapeUtil.escape(facility)
+                + " đã được tạo. Vui lòng kích hoạt tài khoản tại: <a href=\"" + escapedLink + "\">" + escapedLink + "</a></p>";
     }
 
     private String buildStaffActivationHtmlTemplate(String email, String fullName, String tenantName, String activationLink) {
         String facility = (tenantName != null && !tenantName.isBlank()) ? tenantName : "NextTurn";
-        String name = (fullName != null && !fullName.isBlank()) ? fullName : email;
-        String link = (activationLink != null && !activationLink.isBlank()) ? activationLink : "#";
+        String name = (fullName != null && !fullName.isBlank()) ? fullName : (email != null ? email : "");
+        String link = HtmlEscapeUtil.sanitizeHttpUrl(activationLink);
         Map<String, String> variables = Map.of(
                 "email", email != null ? email : "",
                 "fullName", name,
@@ -381,7 +384,10 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Xin chào " + name + ", bạn đã được thêm vào hệ thống nhân sự tại " + facility + ". Vui lòng thiết lập mật khẩu ban đầu và kích hoạt tài khoản tại: <a href=\"" + link + "\">" + link + "</a></p>";
+        String escapedLink = HtmlEscapeUtil.escape(link);
+        return "<p>Xin chào " + HtmlEscapeUtil.escape(name) + ", bạn đã được thêm vào hệ thống nhân sự tại "
+                + HtmlEscapeUtil.escape(facility) + ". Vui lòng thiết lập mật khẩu ban đầu và kích hoạt tài khoản tại: <a href=\""
+                + escapedLink + "\">" + escapedLink + "</a></p>";
     }
 
     private String buildTenantRegistrationReceivedHtmlTemplate(String email, String tenantName, String tenantCode) {
@@ -394,7 +400,9 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Xin chào " + email + ", hồ sơ đăng ký tổ chức " + tenantName + " (" + tenantCode + ") đã được tiếp nhận và đang chờ phê duyệt.</p>";
+        return "<p>Xin chào " + HtmlEscapeUtil.escape(email) + ", hồ sơ đăng ký tổ chức "
+                + HtmlEscapeUtil.escape(tenantName) + " (" + HtmlEscapeUtil.escape(tenantCode)
+                + ") đã được tiếp nhận và đang chờ phê duyệt.</p>";
     }
 
     private String buildTenantRegistrationInternalHtmlTemplate(String tenantName, String tenantCode, String adminEmail) {
@@ -408,11 +416,12 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Yêu cầu đăng ký tổ chức mới: " + tenantName + " (" + tenantCode + ") bởi " + adminEmail + "</p>";
+        return "<p>Yêu cầu đăng ký tổ chức mới: " + HtmlEscapeUtil.escape(tenantName) + " ("
+                + HtmlEscapeUtil.escape(tenantCode) + ") bởi " + HtmlEscapeUtil.escape(adminEmail) + "</p>";
     }
 
     private String buildTenantRegistrationApprovedHtmlTemplate(String email, String tenantName, String tenantCode, String activationLink) {
-        String link = (activationLink != null && !activationLink.isBlank()) ? activationLink : "#";
+        String link = HtmlEscapeUtil.sanitizeHttpUrl(activationLink);
         Map<String, String> variables = Map.of(
                 "email", email != null ? email : "",
                 "tenantName", tenantName != null ? tenantName : "",
@@ -423,7 +432,9 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Chúc mừng! Tổ chức " + tenantName + " đã được phê duyệt. Đăng nhập tại: <a href=\"" + link + "\">" + link + "</a></p>";
+        String escapedLink = HtmlEscapeUtil.escape(link);
+        return "<p>Chúc mừng! Tổ chức " + HtmlEscapeUtil.escape(tenantName)
+                + " đã được phê duyệt. Đăng nhập tại: <a href=\"" + escapedLink + "\">" + escapedLink + "</a></p>";
     }
 
     private String buildTenantRegistrationRejectedHtmlTemplate(String email, String tenantName, String tenantCode, String rejectionReason) {
@@ -437,7 +448,8 @@ public class EmailServiceImpl implements EmailService {
         if (!rendered.isBlank()) {
             return rendered;
         }
-        return "<p>Hồ sơ đăng ký tổ chức " + tenantName + " chưa đủ điều kiện. Lý do: " + rejectionReason + "</p>";
+        return "<p>Hồ sơ đăng ký tổ chức " + HtmlEscapeUtil.escape(tenantName)
+                + " chưa đủ điều kiện. Lý do: " + HtmlEscapeUtil.escape(rejectionReason) + "</p>";
     }
 }
 

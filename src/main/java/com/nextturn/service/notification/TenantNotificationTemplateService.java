@@ -20,4 +20,10 @@ public interface TenantNotificationTemplateService {
     NotificationTemplateResponse upsertTemplate(String templateCode, UpsertNotificationTemplateRequest request);
 
     String renderTemplateText(String templateText, Map<String, String> variables);
+
+    /**
+     * Renders a template string for HTML email bodies by HTML-escaping all variable values
+     * using UTF-8 encoding while preserving HTML tags present in the template itself.
+     */
+    String renderHtmlTemplateText(String templateText, Map<String, String> variables);
 }

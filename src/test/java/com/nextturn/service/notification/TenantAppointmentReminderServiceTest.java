@@ -236,6 +236,55 @@ class TenantAppointmentReminderServiceTest {
         );
     }
 
+    @Test
+    @DisplayName("Reminder HTML email escapes customerName and serviceName while keeping subject and audit log plain text")
+    void dispatchUpcomingReminders_HtmlEscapesBodyButNotSubjectOrLog() throws Exception {
+        TenantService service = TenantService.builder()
+                .id("srv-1")
+                .serviceName("Khám <b>Nhi & Nội</b>")
+                .standardDuration(20)
+                .build();
+
+        TenantAppointment apt = buildAppointment("apt-xss", "APT-401", AppointmentStatus.CONFIRMED,
+                LocalDate.of(2026, 11, 24), LocalTime.of(8, 0), service, "safe@example.com", "QR-SAFE", false, false);
+        apt.setCustomerName("<u>Nguyễn Văn Marker</u>");
+
+        when(appointmentRepository.findConfirmedAppointmentsPendingReminder()).thenReturn(List.of(apt));
+        when(emailService.isConfigured()).thenReturn(true);
+        doNothing().when(emailService).sendHtmlEmail(anyString(), anyString(), anyString());
+
+        reminderService.dispatchUpcomingReminders();
+
+        ArgumentCaptor<String> subjectCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> htmlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendHtmlEmail(eq("safe@example.com"), subjectCaptor.capture(), htmlCaptor.capture());
+
+        // Subject remains plain text without HTML entities
+        assertThat(subjectCaptor.getValue())
+                .contains("Khám <b>Nhi & Nội</b>")
+                .doesNotContain("&lt;b&gt;")
+                .doesNotContain("&amp;");
+
+        // HTML body encodes special characters and preserves Vietnamese UTF-8
+        String html = htmlCaptor.getValue();
+        assertThat(html)
+                .doesNotContain("<u>Nguyễn Văn Marker</u>")
+                .doesNotContain("<b>Nhi & Nội</b>")
+                .contains("&lt;u&gt;Nguyễn Văn Marker&lt;/u&gt;")
+                .contains("Khám &lt;b&gt;Nhi &amp; Nội&lt;/b&gt;");
+
+        // Delivery log summary remains plain text
+        ArgumentCaptor<String> summaryCaptor = ArgumentCaptor.forClass(String.class);
+        verify(logService).recordDeliveryLog(
+                eq(apt), isNull(), eq("safe@example.com"), eq(NotificationChannel.EMAIL),
+                eq(NotificationTemplateCode.APT_REMINDER_24H.name()), summaryCaptor.capture(),
+                eq(NotificationDeliveryStatus.SUCCESS), isNull()
+        );
+        assertThat(summaryCaptor.getValue())
+                .contains("<u>Nguyễn Văn Marker</u>")
+                .doesNotContain("&lt;u&gt;");
+    }
+
     private TenantAppointment buildAppointment(
             String id,
             String code,

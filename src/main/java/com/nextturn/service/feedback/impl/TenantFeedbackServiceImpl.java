@@ -33,6 +33,7 @@ import com.nextturn.service.feedback.TenantFeedbackService;
 import com.nextturn.service.notification.EmailService;
 import com.nextturn.service.notification.TenantNotificationLogService;
 import com.nextturn.service.notification.TenantNotificationTemplateService;
+import com.nextturn.util.HtmlEscapeUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -189,8 +190,8 @@ public class TenantFeedbackServiceImpl extends BaseService implements TenantFeed
         String baseUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
                 ? frontendBaseUrl.replaceAll("/+$", "")
                 : "http://localhost:3000";
-        String feedbackUrl = baseUrl + "/feedback/" + token
-                + (tenantCode != null && !tenantCode.isBlank() ? "?tenantCode=" + tenantCode.trim() : "");
+        String feedbackUrl = HtmlEscapeUtil.sanitizeHttpUrl(baseUrl + "/feedback/" + token
+                + (tenantCode != null && !tenantCode.isBlank() ? "?tenantCode=" + tenantCode.trim() : ""));
 
         Map<String, String> vars = new HashMap<>();
         vars.put("customer_name", ticket.getCustomerName() != null ? ticket.getCustomerName() : "Quý khách");
@@ -540,14 +541,18 @@ public class TenantFeedbackServiceImpl extends BaseService implements TenantFeed
             }
         });
         if (rawHtml.isBlank()) {
-            return "<p>" + fallbackBody + "</p><p><a href=\"" + vars.get("feedback_url") + "\">Đánh giá ngay</a></p>";
+            String safeUrl = HtmlEscapeUtil.escape(HtmlEscapeUtil.sanitizeHttpUrl(vars.get("feedback_url")));
+            return "<p>" + HtmlEscapeUtil.escape(fallbackBody) + "</p><p><a href=\"" + safeUrl + "\">Đánh giá ngay</a></p>";
         }
         String rendered = rawHtml;
         for (Map.Entry<String, String> entry : vars.entrySet()) {
-            String val = entry.getValue() != null ? entry.getValue() : "";
+            String rawVal = "feedback_url".equals(entry.getKey())
+                    ? HtmlEscapeUtil.sanitizeHttpUrl(entry.getValue())
+                    : entry.getValue();
+            String escapedVal = HtmlEscapeUtil.escape(rawVal);
             rendered = rendered
-                    .replace("{{" + entry.getKey() + "}}", val)
-                    .replace("{" + entry.getKey() + "}", val);
+                    .replace("{{" + entry.getKey() + "}}", escapedVal)
+                    .replace("{" + entry.getKey() + "}", escapedVal);
         }
         return rendered;
     }

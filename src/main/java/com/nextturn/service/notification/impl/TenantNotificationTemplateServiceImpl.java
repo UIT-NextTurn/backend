@@ -10,6 +10,7 @@ import com.nextturn.exception.notification.NotificationException;
 import com.nextturn.repository.notification.TenantNotificationTemplateRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.notification.TenantNotificationTemplateService;
+import com.nextturn.util.HtmlEscapeUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -161,6 +162,23 @@ public class TenantNotificationTemplateServiceImpl extends BaseService implement
                 rendered = rendered
                         .replace("{{" + entry.getKey() + "}}", safeValue)
                         .replace("{" + entry.getKey() + "}", safeValue);
+            }
+        }
+        return rendered;
+    }
+
+    @Override
+    public String renderHtmlTemplateText(String templateText, Map<String, String> variables) {
+        if (templateText == null || templateText.isBlank()) {
+            return "";
+        }
+        String rendered = templateText;
+        if (variables != null) {
+            for (Map.Entry<String, String> entry : variables.entrySet()) {
+                String escapedValue = HtmlEscapeUtil.escape(entry.getValue());
+                rendered = rendered
+                        .replace("{{" + entry.getKey() + "}}", escapedValue)
+                        .replace("{" + entry.getKey() + "}", escapedValue);
             }
         }
         return rendered;

@@ -21,6 +21,7 @@ import com.nextturn.service.dashboard.DashboardAnalyticsSyncService;
 import com.nextturn.service.dashboard.DashboardSseBroadcaster;
 import com.nextturn.service.notification.EmailService;
 import com.nextturn.service.tenant.TenantTelemetryService;
+import com.nextturn.util.HtmlEscapeUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -328,9 +329,9 @@ public class DashboardAnalyticsSyncServiceImpl implements DashboardAnalyticsSync
         }
         String subject = String.format("[%s] Cảnh báo hạn ngạch vé ngày (%s) - %s",
                 tenant.getTenantName(), severity, tenant.getTenantCode());
-        String html = "<p>Xin chào Quản trị viên <strong>" + tenant.getTenantName() + "</strong>,</p>"
-                + "<p>Lượng vé phát sinh trong ngày <strong>" + workDate + "</strong> đã đạt mức <strong>"
-                + used + " / " + quota + "</strong> (" + String.format("%.1f", pct) + "% - " + severity + ").</p>"
+        String html = "<p>Xin chào Quản trị viên <strong>" + HtmlEscapeUtil.escape(tenant.getTenantName()) + "</strong>,</p>"
+                + "<p>Lượng vé phát sinh trong ngày <strong>" + HtmlEscapeUtil.escape(workDate != null ? workDate.toString() : "") + "</strong> đã đạt mức <strong>"
+                + used + " / " + quota + "</strong> (" + String.format("%.1f", pct) + "% - " + HtmlEscapeUtil.escape(severity) + ").</p>"
                 + "<p>Vui lòng liên hệ quản trị nền tảng NextTurn nếu cần nâng cấp gói hạn ngạch.</p>";
         emailService.sendHtmlEmailAsync(tenant.getAdminEmail(), subject, html);
     }

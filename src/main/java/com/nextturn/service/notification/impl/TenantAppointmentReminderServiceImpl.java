@@ -17,6 +17,7 @@ import com.nextturn.service.notification.EmailService;
 import com.nextturn.service.notification.TenantAppointmentReminderService;
 import com.nextturn.service.notification.TenantNotificationLogService;
 import com.nextturn.service.notification.TenantNotificationTemplateService;
+import com.nextturn.util.HtmlEscapeUtil;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -237,9 +238,9 @@ public class TenantAppointmentReminderServiceImpl extends BaseService implements
             }
         });
         if (rawHtml.isBlank()) {
-            return "<p>" + fallbackBody + "</p>";
+            return "<p>" + HtmlEscapeUtil.escape(fallbackBody) + "</p>";
         }
-        return templateService.renderTemplateText(rawHtml, vars);
+        return templateService.renderHtmlTemplateText(rawHtml, vars);
     }
 
     private String resolveTenantDisplayName(String tenantCode) {

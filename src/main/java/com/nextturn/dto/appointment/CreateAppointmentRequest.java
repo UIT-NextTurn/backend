@@ -29,6 +29,7 @@ public class CreateAppointmentRequest {
 
     @NotBlank(message = "Họ và tên khách hàng là bắt buộc")
     @Size(min = 2, max = 100, message = "Họ và tên khách hàng phải có độ dài từ 2 đến 100 ký tự")
+    @Pattern(regexp = "^[^<>]*$", message = "Họ và tên khách hàng không được chứa ký tự '<' hoặc '>'")
     @Schema(description = "Customer full name (2-100 characters)", example = "Nguyễn Văn Khách", requiredMode = Schema.RequiredMode.REQUIRED)
     private String customerName;
 

@@ -5,6 +5,7 @@ import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.service.appointment.TenantAppointmentNotificationService;
 import com.nextturn.service.notification.EmailService;
+import com.nextturn.util.HtmlEscapeUtil;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -126,7 +127,7 @@ public class TenantAppointmentNotificationServiceImpl implements TenantAppointme
 
         String result = template;
         for (Map.Entry<String, String> entry : variables.entrySet()) {
-            result = result.replace("{{" + entry.getKey() + "}}", entry.getValue() != null ? entry.getValue() : "");
+            result = result.replace("{{" + entry.getKey() + "}}", HtmlEscapeUtil.escape(entry.getValue()));
         }
         return result;
     }
