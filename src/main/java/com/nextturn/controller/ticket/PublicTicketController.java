@@ -126,8 +126,8 @@ public class PublicTicketController extends BaseController {
     public ResponseEntity<BaseResponse<List<PublicTicketResponse>>> recoverTicketsByPhone(
             @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
             @RequestParam(required = false) String tenantCode,
-            @Parameter(description = "Optional 10-digit customer phone number (must match verified OTP session or assertion)")
-            @RequestParam(required = false) String customerPhone,
+            @Parameter(description = "10-digit customer phone number (must match verified OTP session or assertion)", required = true)
+            @RequestParam String customerPhone,
             @RequestHeader(value = X_PHONE_VERIFICATION_TOKEN_HEADER, required = false) String headerVerificationToken,
             @RequestParam(value = "verificationToken", required = false) String queryVerificationToken,
             HttpServletRequest httpRequest
