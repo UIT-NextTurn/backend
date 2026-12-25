@@ -64,6 +64,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, AtomicLong> lastDeliveredSeq = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SseEmitter, Runnable> slotCleanups = new ConcurrentHashMap<>();
+    private final Set<SseEmitter> authorizedEmitters = ConcurrentHashMap.newKeySet();
     private final AtomicLong globalBroadcastCounter = new AtomicLong(0L);
 
     private final TenantTicketQueryService ticketQueryService;
@@ -145,11 +146,16 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
 
     @Override
     public SseEmitter subscribe(String tenantCode, String ticketId) {
-        return subscribe(tenantCode, ticketId, null);
+        return subscribe(tenantCode, ticketId, null, false);
     }
 
     @Override
     public SseEmitter subscribe(String tenantCode, String ticketId, String lastEventId) {
+        return subscribe(tenantCode, ticketId, lastEventId, false);
+    }
+
+    @Override
+    public SseEmitter subscribe(String tenantCode, String ticketId, String lastEventId, boolean authorized) {
         if (ticketQueryService == null) {
             SseEmitter emitter = createEmitter();
             emitter.complete();
@@ -198,7 +204,8 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
             boolean first = true;
             for (BufferedEvent<TicketQueueEventResponse> missed : terminalPlan.events()) {
                 String eventName = missed.eventName() != null ? missed.eventName() : missed.payload().getEventType();
-                if (!SseSubscriptionHelper.sendFrame(terminalEmitter, eventName, missed.eventId(), missed.payload(), first)) {
+                TicketQueueEventResponse framePayload = withFeedbackIfAuthorized(missed.payload(), firstSnapshot, authorized);
+                if (!SseSubscriptionHelper.sendFrame(terminalEmitter, eventName, missed.eventId(), framePayload, first)) {
                     terminalCleanup.run();
                     return terminalEmitter;
                 }
@@ -211,6 +218,9 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
 
         markTicketObserved(queueKey, resolvedTicketId);
         SseEmitter emitter = createEmitter();
+        if (authorized) {
+            authorizedEmitters.add(emitter);
+        }
         if (connectionLimiter != null) {
             slotCleanups.put(emitter, () -> connectionLimiter.releaseTenantSlot(tenantKey));
         }
@@ -238,7 +248,11 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                                 // Fall back to already fetched snapshot
                             }
                         }
-                        return toEvent("INITIAL_SNAPSHOT", reason != null ? reason.name() : null, latestSnapshot);
+                        return withFeedbackIfAuthorized(
+                                toEvent("INITIAL_SNAPSHOT", reason != null ? reason.name() : null, latestSnapshot),
+                                latestSnapshot,
+                                authorized
+                        );
                     },
                     registered -> queueSubscribers.compute(queueKey, (k, existingChannel) -> {
                         ConcurrentHashMap<String, Set<SseEmitter>> channel =
@@ -260,6 +274,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
     }
 
     private void releaseTicketSlotOnly(SseEmitter emitter) {
+        authorizedEmitters.remove(emitter);
         Runnable slotRelease = slotCleanups.remove(emitter);
         if (slotRelease != null) {
             slotRelease.run();
@@ -267,6 +282,7 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
     }
 
     private void removeTicketEmitter(String tenantKey, String queueKey, String ticketId, SseEmitter emitter) {
+        authorizedEmitters.remove(emitter);
         queueSubscribers.computeIfPresent(queueKey, (k, channel) -> {
             channel.computeIfPresent(ticketId, (tk, set) -> {
                 set.remove(emitter);
@@ -323,7 +339,23 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                 Set<SseEmitter> emitters = channel != null ? channel.get(ticketId) : null;
                 if (emitters != null && !emitters.isEmpty()) {
                     for (SseEmitter emitter : emitters) {
-                        if (!sendLiveEventIfNewer(emitter, recorded)) {
+                        BufferedEvent<TicketQueueEventResponse> toDeliver = recorded;
+                        if (authorizedEmitters.contains(emitter)
+                                && updated.getStatus() == TicketStatus.COMPLETED
+                                && updated.getFeedbackToken() != null
+                                && !updated.getFeedbackToken().isBlank()) {
+                            TicketQueueEventResponse authorizedPayload =
+                                    withFeedbackIfAuthorized(payload, updated, true);
+                            toDeliver = new BufferedEvent<>(
+                                    recorded.sequence(),
+                                    recorded.eventId(),
+                                    recorded.eventName(),
+                                    authorizedPayload,
+                                    recorded.recordedAt(),
+                                    recorded.estimatedBytes()
+                            );
+                        }
+                        if (!sendLiveEventIfNewer(emitter, toDeliver)) {
                             removeTicketEmitter(tenantKey, queueKey, ticketId, emitter);
                         }
                     }
@@ -553,6 +585,37 @@ public class TenantTicketSseBroadcasterImpl implements TenantTicketSseBroadcaste
                 .counterLabel(counterDesk)
                 .alertMessage(alertMessage)
                 .timestamp(LocalDateTime.now(clock))
+                .build();
+    }
+
+    private TicketQueueEventResponse withFeedbackIfAuthorized(
+            TicketQueueEventResponse baseEvent,
+            TicketResponse snapshot,
+            boolean authorized
+    ) {
+        if (!authorized || baseEvent == null || snapshot == null
+                || snapshot.getStatus() != TicketStatus.COMPLETED
+                || snapshot.getFeedbackToken() == null || snapshot.getFeedbackToken().isBlank()) {
+            return baseEvent;
+        }
+        return TicketQueueEventResponse.builder()
+                .eventType(baseEvent.getEventType())
+                .reason(baseEvent.getReason())
+                .ticketCode(baseEvent.getTicketCode())
+                .status(baseEvent.getStatus())
+                .currentServingNumber(baseEvent.getCurrentServingNumber())
+                .queuePosition(baseEvent.getQueuePosition())
+                .peopleAheadCount(baseEvent.getPeopleAheadCount())
+                .estimatedWaitMinutes(baseEvent.getEstimatedWaitMinutes())
+                .approachingTurnAlert(baseEvent.getApproachingTurnAlert())
+                .highPriorityCall(baseEvent.getHighPriorityCall())
+                .vibrateAlert(baseEvent.getVibrateAlert())
+                .highlightColor(baseEvent.getHighlightColor())
+                .counterLabel(baseEvent.getCounterLabel())
+                .alertMessage(baseEvent.getAlertMessage())
+                .feedbackToken(snapshot.getFeedbackToken())
+                .feedbackExpiresAt(snapshot.getFeedbackExpiresAt())
+                .timestamp(baseEvent.getTimestamp())
                 .build();
     }
 

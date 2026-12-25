@@ -27,6 +27,7 @@ import com.nextturn.service.BaseService;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.service.checkin.TenantReceptionQrTokenService;
 import com.nextturn.service.tenant.TenantCacheService;
+import com.nextturn.service.ticket.PublicTicketAccessTokenService;
 import com.nextturn.service.ticket.TenantTicketQueryService;
 import com.nextturn.service.ticket.TenantTicketSequenceGenerator;
 import com.nextturn.service.ticket.TenantTicketService;
@@ -85,6 +86,12 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
 
     private TenantShiftRepository shiftRepository;
     private TenantStaffServiceRepository staffServiceRepository;
+    private PublicTicketAccessTokenService publicTicketAccessTokenService;
+
+    @Autowired(required = false)
+    public void setPublicTicketAccessTokenService(PublicTicketAccessTokenService publicTicketAccessTokenService) {
+        this.publicTicketAccessTokenService = publicTicketAccessTokenService;
+    }
 
     @Autowired(required = false)
     public void setShiftRepository(TenantShiftRepository shiftRepository) {
@@ -191,7 +198,9 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                         .entity("ticket", existingTicket.get().getTicketCode())
                         .field("appointmentCode", preValidatedAppointment.getAppointmentCode())
                         .emit();
-                return queryService.enrichWithQueueMetrics(existingTicket.get());
+                TicketResponse existingResponse = queryService.enrichWithQueueMetrics(existingTicket.get());
+                attachAccessTokenIfAvailable(tenantCode, existingResponse);
+                return existingResponse;
             }
         }
 
@@ -294,6 +303,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
         } finally {
             sequenceGenerator.releaseTicketLock(tenantCode, service.getId(), today, lockOwnerToken);
         }
+
+        attachAccessTokenIfAvailable(tenantCode, response);
 
         // Dispatch post-commit analytics, telemetry refresh, and SSE fan-out asynchronously on bounded executor
         dispatchPostIssueSideEffects(tenantCode, service.getId(), today, issuedEntityRef.get(), response.getTicketCode());
@@ -427,15 +438,29 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
 
     @Override
     public SseEmitter subscribeToTicketStream(String ticketIdOrCode, String lastEventId) {
+        return subscribeToTicketStream(ticketIdOrCode, lastEventId, false);
+    }
+
+    @Override
+    public SseEmitter subscribeToTicketStream(String ticketIdOrCode, String lastEventId, boolean authorized) {
         String tenantCode = resolveCurrentTenantCode();
         if (sseBroadcaster == null) {
             SseEmitter emitter = new SseEmitter(0L);
             emitter.complete();
             return emitter;
         }
+        if (authorized) {
+            return sseBroadcaster.subscribe(tenantCode, ticketIdOrCode, lastEventId, true);
+        }
         return (lastEventId != null && !lastEventId.isBlank())
                 ? sseBroadcaster.subscribe(tenantCode, ticketIdOrCode, lastEventId)
                 : sseBroadcaster.subscribe(tenantCode, ticketIdOrCode);
+    }
+
+    private void attachAccessTokenIfAvailable(String tenantCode, TicketResponse response) {
+        if (publicTicketAccessTokenService != null && response != null) {
+            response.setTicketAccessToken(publicTicketAccessTokenService.issueAccessToken(tenantCode, response));
+        }
     }
 
     @Override

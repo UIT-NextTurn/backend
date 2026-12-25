@@ -114,7 +114,7 @@ valkey:
 # -------------------------------------------------------------------
 cors:
   allowed-origin-patterns: ${CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
-  allowed-headers: ${CORS_ALLOWED_HEADERS:Origin,Content-Type,Accept,Authorization,X-Requested-With,X-Tenant-Code,X-Tenant-Id,X-Widget-Key,Last-Event-ID}
+  allowed-headers: ${CORS_ALLOWED_HEADERS:Origin,Content-Type,Accept,Authorization,X-Requested-With,X-Tenant-Code,X-Tenant-Id,X-Widget-Key,Last-Event-ID,X-Ticket-Access-Token,X-Phone-Verification-Token}
   allowed-methods: ${CORS_ALLOWED_METHODS:GET,POST,PUT,PATCH,DELETE,OPTIONS}
   max-age: ${CORS_MAX_AGE_SECONDS:3600}
   allow-credentials: ${CORS_ALLOW_CREDENTIALS:true}
@@ -148,6 +148,20 @@ nextturn:
       max-per-user-per-minute: ${SSE_RATE_LIMIT_MAX_PER_USER_PER_MINUTE:10}
       max-per-ip-per-minute: ${SSE_RATE_LIMIT_MAX_PER_IP_PER_MINUTE:20}
       window-seconds: ${SSE_RATE_LIMIT_WINDOW_SECONDS:60}
+  ticket:
+    access-token:
+      secret: ${TICKET_ACCESS_TOKEN_SECRET:}
+      ttl-seconds: ${TICKET_ACCESS_TOKEN_TTL_SECONDS:172800}
+    recovery-assertion:
+      ttl-seconds: ${TICKET_RECOVERY_ASSERTION_TTL_SECONDS:300}
+  public-ticket:
+    rate-limit:
+      details-max-per-ip-per-minute: ${PUBLIC_TICKET_RATE_LIMIT_DETAILS_PER_IP_PER_MIN:60}
+      stream-max-per-ip-per-minute: ${PUBLIC_TICKET_RATE_LIMIT_STREAM_PER_IP_PER_MIN:30}
+      recover-max-per-ip-per-minute: ${PUBLIC_TICKET_RATE_LIMIT_RECOVER_PER_IP_PER_MIN:20}
+      recover-max-per-phone-per-window: ${PUBLIC_TICKET_RATE_LIMIT_RECOVER_PER_PHONE_PER_WINDOW:10}
+      ip-window-seconds: ${PUBLIC_TICKET_RATE_LIMIT_IP_WINDOW_SECONDS:60}
+      phone-window-seconds: ${PUBLIC_TICKET_RATE_LIMIT_PHONE_WINDOW_SECONDS:300}
 
 # -------------------------------------------------------------------
 # Structured Logging Pattern (MDC traceId & tenantCode)

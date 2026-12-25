@@ -41,6 +41,16 @@ public interface TenantTicketService {
     }
 
     /**
+     * Subscribes to live SSE updates with optional {@code Last-Event-ID} replay support and
+     * capability-token / ticket-owner authorization flag governing {@code feedbackToken} delivery.
+     */
+    default SseEmitter subscribeToTicketStream(String ticketIdOrCode, String lastEventId, boolean authorized) {
+        return lastEventId != null
+                ? subscribeToTicketStream(ticketIdOrCode, lastEventId)
+                : subscribeToTicketStream(ticketIdOrCode);
+    }
+
+    /**
      * Recovers active tickets issued today for the given customer phone number (REQ-TICKET-04).
      */
     List<TicketResponse> recoverTicketsByPhoneToday(String customerPhone);

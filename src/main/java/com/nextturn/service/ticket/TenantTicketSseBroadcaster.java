@@ -27,6 +27,17 @@ public interface TenantTicketSseBroadcaster {
     }
 
     /**
+     * Subscribes a customer's browser to live queue updates with optional {@code Last-Event-ID} replay support
+     * and an authorization flag indicating whether the subscriber presented a valid capability token or
+     * authenticated owner session eligible to receive {@code feedbackToken} on ticket completion.
+     */
+    default SseEmitter subscribe(String tenantCode, String ticketId, String lastEventId, boolean authorized) {
+        return lastEventId != null
+                ? subscribe(tenantCode, ticketId, lastEventId)
+                : subscribe(tenantCode, ticketId);
+    }
+
+    /**
      * Broadcasts updated queue metrics to all active SSE subscribers in the given tenant/service/date queue.
      *
      * @param tenantCode tenant code

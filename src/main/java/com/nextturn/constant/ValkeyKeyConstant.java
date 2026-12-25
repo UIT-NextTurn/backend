@@ -371,4 +371,32 @@ public final class ValkeyKeyConstant {
     public static String sseRevokedUserKey(String userId) {
         return SSE_REVOKED_USER_PREFIX + (userId != null ? userId.trim() : "");
     }
+
+    /**
+     * Key prefix for per-IP fixed-window counters limiting public ticket endpoints.
+     */
+    public static final String PUBLIC_TICKET_RATE_LIMIT_IP_PREFIX = "nextturn:public-ticket:ratelimit:ip:";
+
+    /**
+     * Key prefix for per-phone fixed-window counters limiting public ticket recovery and issuance.
+     */
+    public static final String PUBLIC_TICKET_RATE_LIMIT_PHONE_PREFIX = "nextturn:public-ticket:ratelimit:phone:";
+
+    /**
+     * Formats the Redis key for per-IP public ticket rate-limit counters.
+     */
+    public static String publicTicketRateLimitIpKey(String scope, String clientIp) {
+        String cleanScope = scope != null ? scope.trim().toLowerCase() : "default";
+        String cleanIp = clientIp != null ? clientIp.trim() : "unknown";
+        return PUBLIC_TICKET_RATE_LIMIT_IP_PREFIX + cleanScope + ":" + cleanIp;
+    }
+
+    /**
+     * Formats the Redis key for per-phone public ticket rate-limit counters.
+     */
+    public static String publicTicketRateLimitPhoneKey(String scope, String customerPhone) {
+        String cleanScope = scope != null ? scope.trim().toLowerCase() : "default";
+        String cleanPhone = customerPhone != null ? customerPhone.trim() : "";
+        return PUBLIC_TICKET_RATE_LIMIT_PHONE_PREFIX + cleanScope + ":" + cleanPhone;
+    }
 }

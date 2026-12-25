@@ -96,6 +96,18 @@ class TicketFeatureManualTestPlanRunnerTest {
         return authenticationConverter.convert(jwt);
     }
 
+    private AbstractAuthenticationToken endUserAuth(String phoneNumber) {
+        Jwt jwt = Jwt.withTokenValue("mock-end-user-jwt-" + phoneNumber)
+                .header("alg", "RS256")
+                .subject("end-user-" + phoneNumber)
+                .claim("phone_number", phoneNumber)
+                .claim("resource_access", Map.of("nextturn-backend", Map.of("roles", List.of("END_USER"))))
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+        return authenticationConverter.convert(jwt);
+    }
+
     @Test
     @Order(1)
     @DisplayName("Phase 1 (REQ-TICKET-01): POST /api/v1/public/tickets - Issue monotonic unique ticket A-001 (and A-1000+)")
@@ -181,8 +193,13 @@ class TicketFeatureManualTestPlanRunnerTest {
 
     @Test
     @Order(4)
-    @DisplayName("Phase 4 (REQ-TICKET-04): GET /api/v1/public/tickets/recover - Recover active ticket by phone today")
+    @DisplayName("Phase 4 (REQ-TICKET-04): GET /api/v1/public/tickets/recover - Rejects unauthenticated calls (401) and recovers active ticket for verified session")
     void tcTicket04_RecoverTicket_SuccessAndNotFound() throws Exception {
+        mockMvc.perform(get("/api/v1/public/tickets/recover")
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("customerPhone", "0901234567"))
+                .andExpect(status().isUnauthorized());
+
         TicketResponse active = TicketResponse.builder()
                 .id("tkt-uuid-024")
                 .ticketCode("A-024")
@@ -194,15 +211,18 @@ class TicketFeatureManualTestPlanRunnerTest {
         when(ticketService.recoverTicketsByPhoneToday("0901234567")).thenReturn(List.of(active));
 
         mockMvc.perform(get("/api/v1/public/tickets/recover")
+                        .with(authentication(endUserAuth("0901234567")))
                         .header("X-Tenant-Code", TENANT_CODE)
                         .param("customerPhone", "0901234567"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].ticketCode").value("A-024"));
+                .andExpect(jsonPath("$.data[0].ticketCode").value("A-024"))
+                .andExpect(jsonPath("$.data[0].customerPhone").doesNotExist());
 
         when(ticketService.recoverTicketsByPhoneToday("0999888777"))
                 .thenThrow(new TicketException(TicketErrorCode.NO_ACTIVE_TICKET_TODAY));
 
         mockMvc.perform(get("/api/v1/public/tickets/recover")
+                        .with(authentication(endUserAuth("0999888777")))
                         .header("X-Tenant-Code", TENANT_CODE)
                         .param("customerPhone", "0999888777"))
                 .andExpect(status().isNotFound())

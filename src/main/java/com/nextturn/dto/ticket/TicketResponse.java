@@ -82,6 +82,9 @@ public class TicketResponse {
     @Schema(description = "Expiration timestamp (24h after completion) for the feedback token")
     private LocalDateTime feedbackExpiresAt;
 
+    @Schema(description = "Signed per-ticket capability token issued at ticket creation to authorize ticket-holder actions")
+    private String ticketAccessToken;
+
     private LocalDateTime issuedAt;
     private LocalDateTime calledAt;
     private LocalDateTime servedAt;
