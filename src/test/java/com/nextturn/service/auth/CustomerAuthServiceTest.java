@@ -177,7 +177,12 @@ class CustomerAuthServiceTest {
 
         when(otpService.generateAndSendOtp("patient@spa.vn", false)).thenReturn(mockOtpResponse);
 
-        CustomerOtpResponse response = customerAuthService.sendOtp(request);
+        CustomerOtpResponse response = customerAuthService.sendOtp(
+                request,
+                null,
+                "https://spa-alpha.vn:3000",
+                null
+        );
         assertThat(response).isNotNull();
     }
 
@@ -222,7 +227,7 @@ class CustomerAuthServiceTest {
                 .originDomain("hacker-site.org")
                 .build();
 
-        assertThatThrownBy(() -> customerAuthService.sendOtp(request))
+        assertThatThrownBy(() -> customerAuthService.sendOtp(request, null, "https://hacker-site.org", null))
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
     }
@@ -477,6 +482,10 @@ class CustomerAuthServiceTest {
 
         when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
                 .thenReturn(Optional.of(tenant));
+        when(centralAllowedDomainRepository.findByTenantId("t-sso-01"))
+                .thenReturn(List.of(
+                        CentralAllowedDomain.builder().id("ad-sso-1").tenantId("t-sso-01").domainName("enterprise.vn").build()
+                ));
         when(centralUserRepository.findByEmailIgnoreCaseAndIsDeletedFalse("member@enterprise.vn"))
                 .thenReturn(Optional.empty());
         when(centralUserRepository.save(any(CentralUser.class)))
@@ -492,8 +501,9 @@ class CustomerAuthServiceTest {
         when(keycloakTokenService.issueCustomerTokens(eq("member@enterprise.vn"), any()))
                 .thenReturn(mockToken);
 
+        String originDomain = "https://enterprise.vn";
         String payload = CustomerAuthServiceImpl.buildCanonicalWidgetPayload(
-                widgetKey, "MEM-001", "member@enterprise.vn", "0909123456", "Nguyễn Văn Thành Viên", nowSeconds
+                widgetKey, "MEM-001", "member@enterprise.vn", "0909123456", "Nguyễn Văn Thành Viên", nowSeconds, originDomain
         );
         String signature = CustomerAuthServiceImpl.computeHmacSha256Hex(payload, widgetSecret);
 
@@ -505,9 +515,10 @@ class CustomerAuthServiceTest {
                 .phoneNumber("0909123456")
                 .timestamp(nowSeconds)
                 .signature(signature)
+                .originDomain(originDomain)
                 .build();
 
-        AuthTokenResponse response = customerAuthService.authenticateWidgetSso(request);
+        AuthTokenResponse response = customerAuthService.authenticateWidgetSso(request, null, originDomain, null);
 
         assertThat(response).isNotNull();
         assertThat(response.getAccessToken()).isEqualTo("jwt-widget-sso-token");
@@ -531,6 +542,10 @@ class CustomerAuthServiceTest {
 
         when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
                 .thenReturn(Optional.of(tenant));
+        when(centralAllowedDomainRepository.findByTenantId("t-sso-01"))
+                .thenReturn(List.of(
+                        CentralAllowedDomain.builder().id("ad-sso-1").tenantId("t-sso-01").domainName("enterprise.vn").build()
+                ));
 
         CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
                 .widgetApiKey(widgetKey)
@@ -540,9 +555,10 @@ class CustomerAuthServiceTest {
                 .phoneNumber("0909123456")
                 .timestamp(nowSeconds)
                 .signature("deadbeef0000invalidhmacsignature")
+                .originDomain("https://enterprise.vn")
                 .build();
 
-        assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request))
+        assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request, null, "https://enterprise.vn", null))
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.WIDGET_SIGNATURE_INVALID.code()));
     }
@@ -563,6 +579,10 @@ class CustomerAuthServiceTest {
 
         when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
                 .thenReturn(Optional.of(tenant));
+        when(centralAllowedDomainRepository.findByTenantId("t-sso-01"))
+                .thenReturn(List.of(
+                        CentralAllowedDomain.builder().id("ad-sso-1").tenantId("t-sso-01").domainName("enterprise.vn").build()
+                ));
 
         CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
                 .widgetApiKey(widgetKey)
@@ -572,10 +592,212 @@ class CustomerAuthServiceTest {
                 .phoneNumber("0909123456")
                 .timestamp(expiredTimestamp)
                 .signature("any-signature")
+                .originDomain("https://enterprise.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request, null, "https://enterprise.vn", null))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.WIDGET_SIGNATURE_EXPIRED.code()));
+    }
+
+    @Test
+    @DisplayName("Should reject Widget SSO when untrusted Origin header is paired with allowlisted body originDomain")
+    void shouldRejectWidgetSsoWhenUntrustedOriginHeaderOverridesBodyOriginDomain() {
+        String widgetKey = "nt_pub_clinic123";
+        long nowSeconds = Instant.now().getEpochSecond();
+
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-sso-01")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey("nt_sec_supersecret999")
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+
+        CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
+                .widgetApiKey(widgetKey)
+                .externalMemberId("MEM-001")
+                .fullName("Nguyễn Văn Thành Viên")
+                .email("member@enterprise.vn")
+                .timestamp(nowSeconds)
+                .signature("any-signature")
+                .originDomain("https://enterprise.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(
+                request,
+                widgetKey,
+                "https://untrusted-marker.invalid",
+                null
+        ))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
+    }
+
+    @Test
+    @DisplayName("Should reject Widget SSO when Origin, Referer, and originDomain are all omitted")
+    void shouldRejectWidgetSsoWhenAllOriginFieldsAreOmitted() {
+        String widgetKey = "nt_pub_clinic123";
+        long nowSeconds = Instant.now().getEpochSecond();
+
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-sso-01")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey("nt_sec_supersecret999")
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+
+        CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
+                .widgetApiKey(widgetKey)
+                .externalMemberId("MEM-001")
+                .fullName("Nguyễn Văn Thành Viên")
+                .email("member@enterprise.vn")
+                .timestamp(nowSeconds)
+                .signature("any-signature")
                 .build();
 
         assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request))
                 .isInstanceOf(AuthException.class)
-                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.WIDGET_SIGNATURE_EXPIRED.code()));
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
+    }
+
+    @Test
+    @DisplayName("Should reject Origin: null even when Referer or originDomain is allowlisted")
+    void shouldRejectLiteralNullOriginHeader() {
+        String widgetKey = "nt_pub_clinic123";
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-sso-01")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey("nt_sec_supersecret999")
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+
+        CustomerSendOtpRequest otpRequest = CustomerSendOtpRequest.builder()
+                .email("patient@enterprise.vn")
+                .widgetApiKey(widgetKey)
+                .originDomain("https://enterprise.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.sendOtp(
+                otpRequest,
+                widgetKey,
+                "null",
+                "https://enterprise.vn/booking"
+        ))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
+    }
+
+    @Test
+    @DisplayName("Should reject widget OTP dispatch when HTTP Origin and Referer are absent even if body originDomain is allowlisted")
+    void shouldRejectWidgetOtpWhenHeadersOmittedAndOnlyBodyOriginDomainProvided() {
+        String widgetKey = "wtk_live_valid123";
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-001")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+
+        CustomerSendOtpRequest request = CustomerSendOtpRequest.builder()
+                .email("patient@spa.vn")
+                .widgetApiKey(widgetKey)
+                .originDomain("https://spa-alpha.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.sendOtp(request, widgetKey, null, null))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
+        verify(otpService, never()).generateAndSendOtp(any(), any(Boolean.class));
+    }
+
+    @Test
+    @DisplayName("Should reject widget OTP dispatch when untrusted Origin header is paired with allowlisted body originDomain")
+    void shouldRejectWidgetOtpWhenUntrustedOriginHeaderOverridesBodyOriginDomain() {
+        String widgetKey = "wtk_live_valid123";
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-001")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+
+        CustomerSendOtpRequest request = CustomerSendOtpRequest.builder()
+                .email("patient@spa.vn")
+                .widgetApiKey(widgetKey)
+                .originDomain("https://spa-alpha.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.sendOtp(
+                request,
+                widgetKey,
+                "https://untrusted-marker.invalid",
+                null
+        ))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN.code()));
+        verify(otpService, never()).generateAndSendOtp(any(), any(Boolean.class));
+    }
+
+    @Test
+    @DisplayName("Should reject server-to-server Widget SSO when signed originDomain is tampered")
+    void shouldRejectServerToServerWidgetSsoWhenOriginDomainIsTampered() {
+        String widgetKey = "nt_pub_clinic123";
+        String widgetSecret = "nt_sec_supersecret999";
+        long nowSeconds = Instant.now().getEpochSecond();
+
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-sso-01")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey(widgetSecret)
+                .build();
+
+        when(centralTenantRepository.findByWidgetApiKeyAndIsDeletedFalse(widgetKey))
+                .thenReturn(Optional.of(tenant));
+        when(centralAllowedDomainRepository.findByTenantId("t-sso-01"))
+                .thenReturn(List.of(
+                        CentralAllowedDomain.builder().id("ad-sso-1").tenantId("t-sso-01").domainName("enterprise.vn").build(),
+                        CentralAllowedDomain.builder().id("ad-sso-2").tenantId("t-sso-01").domainName("partner.vn").build()
+                ));
+
+        // Signature was computed for partner.vn, but request sends enterprise.vn
+        String payload = CustomerAuthServiceImpl.buildCanonicalWidgetPayload(
+                widgetKey, "MEM-001", "member@enterprise.vn", "0909123456", "Nguyễn Văn Thành Viên", nowSeconds, "https://partner.vn"
+        );
+        String signature = CustomerAuthServiceImpl.computeHmacSha256Hex(payload, widgetSecret);
+
+        CustomerWidgetSsoRequest request = CustomerWidgetSsoRequest.builder()
+                .widgetApiKey(widgetKey)
+                .externalMemberId("MEM-001")
+                .fullName("Nguyễn Văn Thành Viên")
+                .email("member@enterprise.vn")
+                .phoneNumber("0909123456")
+                .timestamp(nowSeconds)
+                .signature(signature)
+                .originDomain("https://enterprise.vn")
+                .build();
+
+        assertThatThrownBy(() -> customerAuthService.authenticateWidgetSso(request, widgetKey, null, null))
+                .isInstanceOf(AuthException.class)
+                .satisfies(ex -> assertThat(((AuthException) ex).getCode()).isEqualTo(AuthErrorCode.WIDGET_SIGNATURE_INVALID.code()));
     }
 }

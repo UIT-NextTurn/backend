@@ -9,6 +9,9 @@ import com.nextturn.dto.auth.CustomerOtpResponse;
 import com.nextturn.dto.auth.CustomerSendOtpRequest;
 import com.nextturn.dto.auth.CustomerVerifyOtpRequest;
 import com.nextturn.dto.auth.CustomerWidgetSsoRequest;
+import com.nextturn.entity.CentralAllowedDomain;
+import com.nextturn.entity.CentralTenant;
+import com.nextturn.enums.TenantStatus;
 import com.nextturn.enums.UserRole;
 import com.nextturn.exception.GlobalExceptionHandler;
 import com.nextturn.exception.auth.AuthErrorCode;
@@ -18,9 +21,15 @@ import com.nextturn.infrastructure.security.TestSecurityConfig;
 import com.nextturn.infrastructure.security.config.SecurityConfig;
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtAuthenticationConverter;
 import com.nextturn.infrastructure.security.keycloak.KeycloakJwtGrantedAuthoritiesConverter;
+import com.nextturn.infrastructure.security.keycloak.KeycloakTokenService;
 import com.nextturn.infrastructure.security.principal.CurrentUserArgumentResolver;
 import com.nextturn.infrastructure.security.service.SecurityContextHelper;
+import com.nextturn.repository.auth.CentralAllowedDomainRepository;
+import com.nextturn.repository.auth.CentralTenantRepository;
+import com.nextturn.repository.auth.CentralUserRepository;
 import com.nextturn.service.auth.CustomerAuthService;
+import com.nextturn.service.auth.OtpService;
+import com.nextturn.service.auth.impl.CustomerAuthServiceImpl;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,11 +39,15 @@ import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -233,5 +246,130 @@ class CustomerAuthControllerTest {
                 .andExpect(jsonPath("$.status").value(200))
                 .andExpect(jsonPath("$.data.accessToken").value("mock-widget-sso-access-token"))
                 .andExpect(jsonPath("$.data.userId").value("usr-sso-999"));
+    }
+
+    @Test
+    @DisplayName("Widget origin enforcement: rejects untrusted Origin + allowlisted body originDomain and omitted origins with HTTP 403")
+    void shouldRejectWidgetOriginBypassVectorsWith403() throws Exception {
+        String widgetKey = "nt_pub_clinic123";
+        String widgetSecret = "nt_sec_supersecret999";
+        long nowSeconds = Instant.now().getEpochSecond();
+
+        CentralTenantRepository tenantRepo = mock(CentralTenantRepository.class);
+        CentralAllowedDomainRepository allowedDomainRepo = mock(CentralAllowedDomainRepository.class);
+        CentralUserRepository userRepo = mock(CentralUserRepository.class);
+        OtpService otpService = mock(OtpService.class);
+        KeycloakTokenService keycloakTokenService = mock(KeycloakTokenService.class);
+
+        CentralTenant tenant = CentralTenant.builder()
+                .id("t-sec-01")
+                .tenantCode("clinic_alpha")
+                .status(TenantStatus.ACTIVE)
+                .widgetApiKey(widgetKey)
+                .widgetSecretKey(widgetSecret)
+                .build();
+
+        when(tenantRepo.findByWidgetApiKeyAndIsDeletedFalse(widgetKey)).thenReturn(Optional.of(tenant));
+        when(allowedDomainRepo.findByTenantId("t-sec-01")).thenReturn(List.of(
+                CentralAllowedDomain.builder().id("ad-sec-1").tenantId("t-sec-01").domainName("clinic.vn").build()
+        ));
+
+        CustomerAuthServiceImpl realService = new CustomerAuthServiceImpl(
+                userRepo,
+                otpService,
+                keycloakTokenService,
+                tenantRepo,
+                allowedDomainRepo,
+                null
+        );
+        MockMvc standaloneMvc = MockMvcBuilders.standaloneSetup(new CustomerAuthController(realService))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        String sigNoOrigin = CustomerAuthServiceImpl.computeHmacSha256Hex(
+                CustomerAuthServiceImpl.buildCanonicalWidgetPayload(
+                        widgetKey, "MEM-1", "member@clinic.vn", "", "Member", nowSeconds, ""
+                ),
+                widgetSecret
+        );
+        String sigSpoofedOrigin = CustomerAuthServiceImpl.computeHmacSha256Hex(
+                CustomerAuthServiceImpl.buildCanonicalWidgetPayload(
+                        widgetKey, "MEM-1", "member@clinic.vn", "", "Member", nowSeconds, "https://clinic.vn"
+                ),
+                widgetSecret
+        );
+
+        String ssoNoOriginDomainJson = objectMapper.writeValueAsString(
+                CustomerWidgetSsoRequest.builder()
+                        .widgetApiKey(widgetKey)
+                        .externalMemberId("MEM-1")
+                        .fullName("Member")
+                        .email("member@clinic.vn")
+                        .timestamp(nowSeconds)
+                        .signature(sigNoOrigin)
+                        .build()
+        );
+        String ssoSpoofedOriginDomainJson = objectMapper.writeValueAsString(
+                CustomerWidgetSsoRequest.builder()
+                        .widgetApiKey(widgetKey)
+                        .externalMemberId("MEM-1")
+                        .fullName("Member")
+                        .email("member@clinic.vn")
+                        .timestamp(nowSeconds)
+                        .signature(sigSpoofedOrigin)
+                        .originDomain("https://clinic.vn")
+                        .build()
+        );
+        String otpSpoofedOriginDomainJson = objectMapper.writeValueAsString(
+                CustomerSendOtpRequest.builder()
+                        .email("member@clinic.vn")
+                        .widgetApiKey(widgetKey)
+                        .originDomain("https://clinic.vn")
+                        .build()
+        );
+
+        // Control: untrusted Origin without body originDomain -> 403
+        standaloneMvc.perform(post("/api/v1/auth/customer/widget/sso")
+                        .header("X-Widget-Key", widgetKey)
+                        .header("Origin", "https://untrusted-marker.invalid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ssoNoOriginDomainJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_020"));
+
+        // Bypass 1: untrusted Origin + allowlisted body originDomain on /widget/sso -> 403
+        standaloneMvc.perform(post("/api/v1/auth/customer/widget/sso")
+                        .header("X-Widget-Key", widgetKey)
+                        .header("Origin", "https://untrusted-marker.invalid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ssoSpoofedOriginDomainJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_020"));
+
+        // Bypass 2: omitted Origin, Referer, and originDomain on /widget/sso -> 403
+        standaloneMvc.perform(post("/api/v1/auth/customer/widget/sso")
+                        .header("X-Widget-Key", widgetKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ssoNoOriginDomainJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_020"));
+
+        // Bypass 3: untrusted Origin + allowlisted body originDomain on /otp/send -> 403
+        standaloneMvc.perform(post("/api/v1/auth/customer/otp/send")
+                        .header("X-Widget-Key", widgetKey)
+                        .header("Origin", "https://untrusted-marker.invalid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(otpSpoofedOriginDomainJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_020"));
+
+        // Sandboxed iframe Origin: null + allowlisted body originDomain -> 403
+        standaloneMvc.perform(post("/api/v1/auth/customer/widget/sso")
+                        .header("X-Widget-Key", widgetKey)
+                        .header("Origin", "null")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ssoSpoofedOriginDomainJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("AUTH_020"));
     }
 }

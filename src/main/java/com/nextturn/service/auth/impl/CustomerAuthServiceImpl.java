@@ -107,6 +107,16 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             String refererHeader,
             String originDomainParam
     ) {
+        validateWidgetIntegration(widgetApiKey, originHeader, refererHeader, originDomainParam, false);
+    }
+
+    private void validateWidgetIntegration(
+            String widgetApiKey,
+            String originHeader,
+            String refererHeader,
+            String originDomainParam,
+            boolean allowBodyOriginFallback
+    ) {
         if (widgetApiKey == null || widgetApiKey.isBlank()) {
             return; // Standalone web login, no widget restrictions
         }
@@ -127,13 +137,41 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             throw new AuthException(AuthErrorCode.TENANT_INACTIVE, "Tenant facility is not active. Status: " + tenant.getStatus());
         }
 
-        // Determine candidate domain from param, Origin header, or Referer header
-        String candidateDomain = extractDomain(originDomainParam);
-        if (candidateDomain == null || candidateDomain.isBlank()) {
+        // Enforce HTTP header precedence: Origin first, Referer second.
+        // Only fall back to originDomainParam when explicitly permitted (HMAC-signed server-to-server SSO).
+        String candidateDomain = null;
+        boolean hasHeaderOrigin = false;
+
+        if (originHeader != null && !originHeader.isBlank()) {
+            hasHeaderOrigin = true;
             candidateDomain = extractDomain(originHeader);
-        }
-        if (candidateDomain == null || candidateDomain.isBlank()) {
+            if (candidateDomain == null || candidateDomain.isBlank()) {
+                LogContract.warn(log, LogDomain.AUTH, "widget_origin_rejected")
+                        .outcome(LogOutcome.REJECTED)
+                        .tenant(tenant.getTenantCode())
+                        .field("origin", originHeader.trim())
+                        .emit();
+                throw new AuthException(
+                        AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN,
+                        "Origin header is invalid or unauthorized for widget authentication"
+                );
+            }
+        } else if (refererHeader != null && !refererHeader.isBlank()) {
+            hasHeaderOrigin = true;
             candidateDomain = extractDomain(refererHeader);
+            if (candidateDomain == null || candidateDomain.isBlank()) {
+                LogContract.warn(log, LogDomain.AUTH, "widget_origin_rejected")
+                        .outcome(LogOutcome.REJECTED)
+                        .tenant(tenant.getTenantCode())
+                        .field("origin", refererHeader.trim())
+                        .emit();
+                throw new AuthException(
+                        AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN,
+                        "Referer header is invalid or unauthorized for widget authentication"
+                );
+            }
+        } else if (allowBodyOriginFallback) {
+            candidateDomain = extractDomain(originDomainParam);
         }
 
         if (candidateDomain == null || candidateDomain.isBlank()) {
@@ -142,6 +180,22 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
                     .tenant(tenant.getTenantCode())
                     .emit();
             throw new AuthException(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN, "Origin domain is missing or unverified for widget authentication");
+        }
+
+        if (hasHeaderOrigin && originDomainParam != null && !originDomainParam.isBlank()) {
+            String paramDomain = extractDomain(originDomainParam);
+            if (paramDomain == null || !candidateDomain.equalsIgnoreCase(paramDomain)) {
+                LogContract.warn(log, LogDomain.AUTH, "widget_origin_mismatch")
+                        .outcome(LogOutcome.REJECTED)
+                        .tenant(tenant.getTenantCode())
+                        .field("headerOrigin", candidateDomain)
+                        .field("paramOrigin", originDomainParam.trim())
+                        .emit();
+                throw new AuthException(
+                        AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN,
+                        "Origin domain mismatch between HTTP header and request payload"
+                );
+            }
         }
 
         if (centralAllowedDomainRepository != null) {
@@ -173,16 +227,20 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
         if (url == null || url.isBlank()) {
             return null;
         }
+        String trimmed = url.trim();
+        if ("null".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
         try {
-            URI uri = new URI(url.trim());
+            URI uri = new URI(trimmed);
             String host = uri.getHost();
             if (host != null && !host.isBlank()) {
-                return host.toLowerCase();
+                return "null".equalsIgnoreCase(host) ? null : host.toLowerCase();
             }
         } catch (Exception ignored) {
         }
 
-        String cleaned = url.trim().toLowerCase().replaceFirst("^[a-zA-Z]+://", "");
+        String cleaned = trimmed.toLowerCase().replaceFirst("^[a-zA-Z]+://", "");
         int slashIdx = cleaned.indexOf('/');
         if (slashIdx >= 0) {
             cleaned = cleaned.substring(0, slashIdx);
@@ -191,7 +249,7 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
         if (colonIdx >= 0) {
             cleaned = cleaned.substring(0, colonIdx);
         }
-        return cleaned.isEmpty() ? null : cleaned;
+        return (cleaned.isEmpty() || "null".equals(cleaned)) ? null : cleaned;
     }
 
     /**
@@ -269,8 +327,8 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
                 ? request.getWidgetApiKey().trim()
                 : widgetKeyHeader;
 
-        // 1. Validate widget integration key and origin domain if widget key is provided (REQ-AUTH-06)
-        validateWidgetIntegration(effectiveWidgetKey, originHeader, refererHeader, request.getOriginDomain());
+        // 1. Validate widget integration key and HTTP Origin/Referer domain if widget key is provided (REQ-AUTH-06)
+        validateWidgetIntegration(effectiveWidgetKey, originHeader, refererHeader, request.getOriginDomain(), false);
 
         String contact = request.resolveContact();
         if (contact == null || contact.isBlank()) {
@@ -389,9 +447,7 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             throw new AuthException(AuthErrorCode.TENANT_INACTIVE, "Tenant facility is not active. Status: " + tenant.getStatus());
         }
 
-        if (originHeader != null || refererHeader != null || (request.getOriginDomain() != null && !request.getOriginDomain().isBlank())) {
-            validateWidgetIntegration(effectiveWidgetKey, originHeader, refererHeader, request.getOriginDomain());
-        }
+        validateWidgetIntegration(effectiveWidgetKey, originHeader, refererHeader, request.getOriginDomain(), true);
 
         // 2. Verify timestamp within 5-minute (300 seconds) window to prevent replay attacks (REQ-AUTH-08 Step 4)
         if (request.getTimestamp() == null) {
@@ -425,13 +481,15 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
 
         String cleanMemberId = request.getExternalMemberId() != null ? request.getExternalMemberId().trim() : "";
         String cleanFullName = request.getFullName() != null ? request.getFullName().trim() : "";
+        String cleanOriginDomain = request.getOriginDomain() != null ? request.getOriginDomain().trim() : "";
         String canonicalPayload = buildCanonicalWidgetPayload(
                 effectiveWidgetKey,
                 cleanMemberId,
                 email != null ? email : "",
                 phone != null ? phone : "",
                 cleanFullName,
-                rawTimestamp
+                rawTimestamp,
+                cleanOriginDomain
         );
 
         if (!verifyHmacSha256Signature(canonicalPayload, secretKey.trim(), request.getSignature().trim())) {
@@ -468,14 +526,16 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             String email,
             String phoneNumber,
             String fullName,
-            long timestamp
+            long timestamp,
+            String originDomain
     ) {
         return (widgetApiKey != null ? widgetApiKey : "") + "|"
                 + (externalMemberId != null ? externalMemberId : "") + "|"
                 + (email != null ? email : "") + "|"
                 + (phoneNumber != null ? phoneNumber : "") + "|"
                 + (fullName != null ? fullName : "") + "|"
-                + timestamp;
+                + timestamp + "|"
+                + (originDomain != null ? originDomain : "");
     }
 
     public static String computeHmacSha256Hex(String payload, String secretKey) {

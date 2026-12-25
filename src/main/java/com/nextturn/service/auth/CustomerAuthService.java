@@ -53,16 +53,20 @@ public interface CustomerAuthService {
         if (url == null || url.isBlank()) {
             return null;
         }
+        String trimmed = url.trim();
+        if ("null".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
         try {
-            URI uri = new URI(url.trim());
+            URI uri = new URI(trimmed);
             String host = uri.getHost();
             if (host != null && !host.isBlank()) {
-                return host.toLowerCase();
+                return "null".equalsIgnoreCase(host) ? null : host.toLowerCase();
             }
         } catch (Exception ignored) {
         }
 
-        String cleaned = url.trim().toLowerCase().replaceFirst("^[a-zA-Z]+://", "");
+        String cleaned = trimmed.toLowerCase().replaceFirst("^[a-zA-Z]+://", "");
         int slashIdx = cleaned.indexOf('/');
         if (slashIdx >= 0) {
             cleaned = cleaned.substring(0, slashIdx);
@@ -71,7 +75,7 @@ public interface CustomerAuthService {
         if (colonIdx >= 0) {
             cleaned = cleaned.substring(0, colonIdx);
         }
-        return cleaned.isEmpty() ? null : cleaned;
+        return (cleaned.isEmpty() || "null".equals(cleaned)) ? null : cleaned;
     }
 
     static boolean isDomainWhitelisted(String candidateDomain, List<?> allowedDomains) {
