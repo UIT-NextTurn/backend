@@ -1435,6 +1435,7 @@ public class KeycloakTokenService {
                 attributesNode.set(TenantClaimConstant.TENANT_CODE_CLAIM, tenantArray);
                 userPayload.set("attributes", attributesNode);
 
+                boolean triggerPasswordOnboarding = false;
                 if (password != null && !password.isBlank()) {
                     var credsArray = objectMapper.createArrayNode();
                     var cred = objectMapper.createObjectNode();
@@ -1451,17 +1452,12 @@ public class KeycloakTokenService {
                             .email(normalizedEmail)
                             .emit();
                 } else {
-                    var credsArray = objectMapper.createArrayNode();
-                    var cred = objectMapper.createObjectNode();
-                    cred.put("type", "password");
-                    cred.put("value", "Nextturn123!@#");
-                    cred.put("temporary", true);
-                    credsArray.add(cred);
-                    userPayload.set("credentials", credsArray);
-
+                    // Passwordless onboarding: omit credentials and require UPDATE_PASSWORD action.
+                    // Never assign a static default password.
                     var actionsArray = objectMapper.createArrayNode();
                     actionsArray.add("UPDATE_PASSWORD");
                     userPayload.set("requiredActions", actionsArray);
+                    triggerPasswordOnboarding = enabled;
                 }
 
                 var postResponse = restClient.post()
@@ -1490,6 +1486,10 @@ public class KeycloakTokenService {
                         }
                     }
                 }
+
+                if (keycloakUserId != null && triggerPasswordOnboarding) {
+                    sendUpdatePasswordActionEmail(adminToken, keycloakUserId, tenantCode, normalizedEmail);
+                }
             }
 
             if (keycloakUserId != null) {
@@ -1515,6 +1515,40 @@ public class KeycloakTokenService {
                     .causeWithStack(ex)
                     .emit();
             throw new SystemException(SystemErrorCode.INTERNAL_ERROR, "Keycloak staff user provisioning failed: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * Triggers Keycloak's time-limited {@code UPDATE_PASSWORD} execute-actions email for a newly
+     * provisioned passwordless staff user. Degrades gracefully if SMTP is not configured in Keycloak.
+     */
+    private void sendUpdatePasswordActionEmail(String adminToken, String keycloakUserId, String tenantCode, String email) {
+        try {
+            var actions = objectMapper.createArrayNode();
+            actions.add("UPDATE_PASSWORD");
+
+            String actionEmailUrl = properties.adminUsersEndpoint() + "/" + keycloakUserId + "/execute-actions-email";
+            restClient.put()
+                    .uri(actionEmailUrl)
+                    .header("Authorization", "Bearer " + adminToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(objectMapper.writeValueAsString(actions))
+                    .retrieve()
+                    .toBodilessEntity();
+
+            LogContract.info(log, LogDomain.AUTH, "keycloak_staff_onboarding_email")
+                    .outcome(LogOutcome.SUCCESS)
+                    .tenant(tenantCode)
+                    .email(email)
+                    .emit();
+        } catch (Exception ex) {
+            LogContract.warn(log, LogDomain.AUTH, "keycloak_staff_onboarding_email")
+                    .outcome(LogOutcome.DEGRADED)
+                    .tenant(tenantCode)
+                    .email(email)
+                    .reason("execute-actions-email failed; user remains passwordless with UPDATE_PASSWORD required action")
+                    .cause(ex)
+                    .emit();
         }
     }
 

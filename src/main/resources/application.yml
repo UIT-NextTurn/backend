@@ -24,7 +24,7 @@ spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/nextturn_master?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
     username: ${SPRING_DATASOURCE_USERNAME:nextturn}
-    password: ${SPRING_DATASOURCE_PASSWORD:nextturn_dev_secret}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   # -------------------------------------------------------------------
@@ -84,7 +84,7 @@ spring:
 # -------------------------------------------------------------------
 keycloak:
   client-id: ${KEYCLOAK_CLIENT_ID:nextturn-backend}
-  client-secret: ${KEYCLOAK_CLIENT_SECRET:DRR4GTeG8CiVL21NRKwZ7ZndJIqmhxRQl9hPXYb8QaMSIuHSx1BvkEzD44dvcPTLwbsBBNM7XgracB44B2dOS7}
+  client-secret: ${KEYCLOAK_CLIENT_SECRET}
   realm: ${KEYCLOAK_REALM:nextturn}
   auth-server-url: ${KEYCLOAK_AUTH_SERVER_URL:http://ryan-a1:8180}
   issuer-uri: ${KEYCLOAK_ISSUER_URI:http://ryan-a1:8180/realms/nextturn}

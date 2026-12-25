@@ -2,6 +2,7 @@ package com.nextturn.infrastructure.security.keycloak;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nextturn.dto.auth.AuthTokenResponse;
+import com.nextturn.enums.StaffRole;
 import com.nextturn.enums.UserRole;
 import com.nextturn.exception.auth.AuthErrorCode;
 import com.nextturn.exception.auth.AuthException;
@@ -42,6 +43,7 @@ class KeycloakTokenServiceTest {
     private static final String TOKEN_URL = "http://localhost:8180/realms/nextturn/protocol/openid-connect/token";
     private static final String ADMIN_USERS_URL = "http://localhost:8180/admin/realms/nextturn/users";
     private static final String ADMIN_CLIENTS_URL = "http://localhost:8180/admin/realms/nextturn/clients";
+    private static final String ADMIN_IDP_URL = "http://localhost:8180/admin/realms/nextturn/identity-provider/instances";
 
     private KeycloakTokenService tokenService;
     private ObjectMapper objectMapper;
@@ -401,5 +403,129 @@ class KeycloakTokenServiceTest {
                 .isInstanceOf(AuthException.class)
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode())
                         .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
+    }
+
+    @Test
+    @DisplayName("createStaffUser with null password uses passwordless UPDATE_PASSWORD onboarding and never sends static credentials")
+    void createStaffUser_WithoutPasswordAndWithoutIdp_UsesPasswordlessOnboarding() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        expectPasswordlessStaffCreation(server, "demo-tenant", "staff-a@example.test", "kc-staff-a", true);
+        expectPasswordlessStaffCreation(server, "demo-tenant", "staff-b@example.test", "kc-staff-b", true);
+
+        String userIdA = service.createStaffUser("demo-tenant", "staff-a@example.test", "Staff Alpha", null, StaffRole.COUNTER, true);
+        String userIdB = service.createStaffUser("demo-tenant", "staff-b@example.test", "Staff Beta", null, StaffRole.COUNTER, true);
+
+        assertThat(userIdA).isEqualTo("kc-staff-a");
+        assertThat(userIdB).isEqualTo("kc-staff-b");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("createStaffUser with null password degrades gracefully when execute-actions-email fails")
+    void createStaffUser_WhenExecuteActionsEmailFails_StillProvisionsPasswordlessUser() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        expectPasswordlessStaffCreation(server, "demo-tenant", "staff-c@example.test", "kc-staff-c", false);
+
+        String userId = service.createStaffUser("demo-tenant", "staff-c@example.test", "Staff Charlie", null, StaffRole.COUNTER, true);
+
+        assertThat(userId).isEqualTo("kc-staff-c");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("createStaffUser preserves tenant SSO onboarding when organization IdP exists")
+    void createStaffUser_WithOrganizationIdp_OmitsCredentialsAndUpdatePasswordAction() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        // 1. Service account token for createStaffUser
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        // 2. Existing user search -> not found
+        server.expect(requestTo(ADMIN_USERS_URL + "?email=sso-staff@example.test&exact=true"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // 3. hasOrganizationIdp -> service account token + IdP lookup returns configured IdP
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_IDP_URL + "/idp-sso-tenant"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"providerId\":\"google\",\"displayName\":\"Google SSO\",\"enabled\":true,\"config\":{\"clientId\":\"g-client\"}}", MediaType.APPLICATION_JSON));
+        // 4. Create user without credentials and without requiredActions
+        server.expect(requestTo(ADMIN_USERS_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(allOf(
+                        not(containsString("\"credentials\"")),
+                        not(containsString("UPDATE_PASSWORD"))
+                )))
+                .andRespond(withStatus(HttpStatus.CREATED)
+                        .location(URI.create(ADMIN_USERS_URL + "/kc-sso-staff")));
+        // 5. Assign COUNTER_STAFF role (no execute-actions-email expected)
+        expectClientRoleAssignment(server, "kc-sso-staff", "COUNTER_STAFF");
+
+        String userId = service.createStaffUser("sso-tenant", "sso-staff@example.test", "SSO Staff", null, StaffRole.COUNTER, true);
+
+        assertThat(userId).isEqualTo("kc-sso-staff");
+        server.verify();
+    }
+
+    private void expectPasswordlessStaffCreation(
+            MockRestServiceServer server,
+            String tenantCode,
+            String email,
+            String createdUserId,
+            boolean actionEmailSucceeds
+    ) {
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "?email=" + email + "&exact=true"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        // hasOrganizationIdp -> service account token + 404 on IdP lookup
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_IDP_URL + "/idp-" + tenantCode))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+        // Create user: must NOT send credentials and must require UPDATE_PASSWORD
+        server.expect(requestTo(ADMIN_USERS_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(allOf(
+                        not(containsString("\"credentials\"")),
+                        containsString("\"requiredActions\":[\"UPDATE_PASSWORD\"]")
+                )))
+                .andRespond(withStatus(HttpStatus.CREATED)
+                        .location(URI.create(ADMIN_USERS_URL + "/" + createdUserId)));
+        // Trigger execute-actions-email
+        server.expect(requestTo(ADMIN_USERS_URL + "/" + createdUserId + "/execute-actions-email"))
+                .andExpect(method(HttpMethod.PUT))
+                .andExpect(header("Authorization", "Bearer admin-token"))
+                .andExpect(content().string("[\"UPDATE_PASSWORD\"]"))
+                .andRespond(actionEmailSucceeds ? withNoContent() : withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+        // Assign COUNTER_STAFF role
+        expectClientRoleAssignment(server, createdUserId, "COUNTER_STAFF");
+    }
+
+    private void expectClientRoleAssignment(MockRestServiceServer server, String userId, String roleName) {
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "?clientId=nextturn-backend"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"client-uuid-1\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "/client-uuid-1/roles/" + roleName))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"id\":\"role-1\",\"name\":\"" + roleName + "\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/" + userId + "/role-mappings/clients/client-uuid-1"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withNoContent());
     }
 }

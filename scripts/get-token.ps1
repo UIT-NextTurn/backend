@@ -118,7 +118,10 @@ switch -Regex ($normalizedRole) {
 }
 
 if (-not $Username) { $Username = $defaultUser }
-if (-not $Password) { $Password = "Nextturn123!@#" }
+if (-not $Password) {
+    Write-Host "[ERROR] Password is required. Pass -Password or set the PASS environment variable." -ForegroundColor Red
+    exit 1
+}
 
 # ------------------------------------------------------------------------------
 # 3. Test Keycloak Reachability (fallback from ryan-a1 to localhost if needed)
@@ -166,7 +169,9 @@ function Ensure-UserAndRole() {
         $masterAdminUser = [System.Environment]::GetEnvironmentVariable("KEYCLOAK_ADMIN_USER")
         if (-not $masterAdminUser) { $masterAdminUser = "nextturn" }
         $masterAdminPass = [System.Environment]::GetEnvironmentVariable("KEYCLOAK_ADMIN_PASSWORD")
-        if (-not $masterAdminPass) { $masterAdminPass = "Nextturn123!@#" }
+        if (-not $masterAdminPass) {
+            throw "KEYCLOAK_ADMIN_PASSWORD environment variable is required for master admin provisioning."
+        }
 
         try {
             $masterTokenEndpoint = "$ServerUrl/realms/master/protocol/openid-connect/token"

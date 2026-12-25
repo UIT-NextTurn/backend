@@ -71,7 +71,7 @@ case "${ROLE,,}" in
 esac
 
 TARGET_USER="${USER:-$DEFAULT_USER}"
-TARGET_PASS="${PASS:-Nextturn123!@#}"
+TARGET_PASS="${PASS:?PASS environment variable is required}"
 
 TOKEN_ENDPOINT="$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token"
 

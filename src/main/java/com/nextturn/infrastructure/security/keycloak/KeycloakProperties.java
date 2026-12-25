@@ -2,6 +2,8 @@ package com.nextturn.infrastructure.security.keycloak;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 /**
  * Configuration properties binding Keycloak server and OAuth2 resource server settings.
@@ -16,7 +18,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties(prefix = "keycloak")
 public record KeycloakProperties(
         @DefaultValue("nextturn-backend") String clientId,
-        @DefaultValue("") String clientSecret,
+        String clientSecret,
         @DefaultValue("nextturn") String realm,
         @DefaultValue("http://localhost:8180") String authServerUrl,
         @DefaultValue("http://localhost:8180/realms/nextturn") String issuerUri,
@@ -36,6 +38,26 @@ public record KeycloakProperties(
             } else if (authServerUrl == null || authServerUrl.isBlank()) {
                 authServerUrl = "http://localhost:8180";
             }
+        }
+    }
+
+    /**
+     * Validates that a non-blank Keycloak client secret is configured at startup
+     * unless an explicit test profile ({@code test} or {@code integration}) is active.
+     *
+     * @param environment active Spring environment
+     * @throws IllegalStateException if {@code keycloak.client-secret} is null or blank outside test profiles
+     */
+    public void validateClientSecret(Environment environment) {
+        if (environment != null && environment.acceptsProfiles(Profiles.of("test", "integration"))) {
+            return;
+        }
+        if (clientSecret == null || clientSecret.isBlank()) {
+            throw new IllegalStateException(
+                    "Missing required configuration property 'keycloak.client-secret' "
+                            + "(environment variable KEYCLOAK_CLIENT_SECRET). "
+                            + "Refusing to start with a blank Keycloak client secret outside test profiles."
+            );
         }
     }
 

@@ -100,23 +100,22 @@ Create a `.env` file in the `backend/` directory by duplicating the template:
 cp .env.example .env
 ```
 
-Settings are automatically loaded from `.env` by `make run` or can be supplied as system environment variables:
-
-> **Password escaping:** `.env` stores the shared development password as `Nextturn123!@\#`. The
-> backslash escapes `#` for the `.env` parser; the actual password value is `Nextturn123!@#`.
+Settings are automatically loaded from `.env` by `make run` or can be supplied as system environment variables.
+`SPRING_DATASOURCE_PASSWORD` and `KEYCLOAK_CLIENT_SECRET` have no fallback defaults and must be configured before starting the backend.
 
 | Variable | Description | Default |
 | :--- | :--- | :--- |
 | `SERVER_PORT` | HTTP port | `8080` |
 | `SPRING_DATASOURCE_URL` | MySQL JDBC URL | `jdbc:mysql://localhost:3306/nextturn_master?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` |
 | `SPRING_DATASOURCE_USERNAME` | MySQL user | `nextturn` |
-| `SPRING_DATASOURCE_PASSWORD` | MySQL password | `Nextturn123!@#` |
+| `SPRING_DATASOURCE_PASSWORD` | MySQL password | *(required — no default)* |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | Hibernate schema mode (`none` in multi-tenant) | `none` |
 | `SPRING_JPA_SHOW_SQL` | Log SQL queries | `true` |
 | `VALKEY_HOST` | Valkey cache & queue host | `localhost` |
 | `VALKEY_PORT` | Valkey client port | `6379` |
-| `VALKEY_PASSWORD` | Valkey password | `Nextturn123!@#` |
+| `VALKEY_PASSWORD` | Valkey password | *(optional, from `.env`)* |
 | `APP_TIMEZONE` | Application timezone | `Asia/Ho_Chi_Minh` |
+| `KEYCLOAK_CLIENT_SECRET` | Keycloak confidential client secret | *(required — no default)* |
 | `KEYCLOAK_ISSUER_URI` | Keycloak issuer URL | `http://localhost:8180/realms/nextturn` |
 | `KEYCLOAK_JWK_SET_URI` | Keycloak JWKS certs URL | `http://localhost:8180/realms/nextturn/protocol/openid-connect/certs` |
 | `CORS_ALLOWED_ORIGIN_PATTERNS` | Allowed CORS origins | `http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173` |

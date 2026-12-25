@@ -18,6 +18,7 @@ import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -25,6 +26,7 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -94,6 +96,17 @@ public class SecurityConfig implements WebMvcConfigurer {
         if (objectMapper != null) {
             this.objectMapper = objectMapper;
         }
+    }
+
+    /**
+     * Fails fast during startup if {@code keycloak.client-secret} is blank outside explicit test profiles.
+     */
+    @Bean
+    public SmartInitializingSingleton keycloakPropertiesStartupValidator(
+            KeycloakProperties keycloakProperties,
+            Environment environment
+    ) {
+        return () -> keycloakProperties.validateClientSecret(environment);
     }
 
     /**
