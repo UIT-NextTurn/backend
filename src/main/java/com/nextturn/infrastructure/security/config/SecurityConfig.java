@@ -19,6 +19,7 @@ import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -69,6 +70,7 @@ public class SecurityConfig implements WebMvcConfigurer {
     private DashboardStreamTokenFilter dashboardStreamTokenFilter;
     private DashboardStreamSessionFilter dashboardStreamSessionFilter;
     private ObjectMapper objectMapper;
+    private boolean apiDocsEnabled;
 
     public SecurityConfig(KeycloakJwtAuthenticationConverter keycloakJwtAuthenticationConverter,
                           CurrentUserArgumentResolver currentUserArgumentResolver,
@@ -94,6 +96,11 @@ public class SecurityConfig implements WebMvcConfigurer {
         if (objectMapper != null) {
             this.objectMapper = objectMapper;
         }
+    }
+
+    @Value("${springdoc.api-docs.enabled:false}")
+    public void setApiDocsEnabled(boolean apiDocsEnabled) {
+        this.apiDocsEnabled = apiDocsEnabled;
     }
 
     /**
@@ -167,60 +174,66 @@ public class SecurityConfig implements WebMvcConfigurer {
                         .authenticationEntryPoint(jsonEntryPoint)
                         .accessDeniedHandler(jsonAccessDeniedHandler)
                 )
-                .authorizeHttpRequests(authorize -> authorize
+                .authorizeHttpRequests(authorize -> {
                         // Allow internal Tomcat ASYNC (SSE) and ERROR dispatches without spurious 401 challenges
-                        .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
-                        // 1. Authenticated Auth endpoints for Tenant Admin
-                        .requestMatchers("/api/v1/staff", "/api/v1/staff/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/auth/staff", "/api/v1/auth/staff/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/auth/idp", "/api/v1/auth/idp/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/services", "/api/v1/services/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/calendar", "/api/v1/calendar/**").hasRole("TENANT_ADMIN")
-                        // Facility-wide appointment listings are staff-only; END_USER uses /my and ownership-checked detail endpoints
-                        .requestMatchers(HttpMethod.GET, "/api/v1/appointments", "/api/v1/customer/appointments")
-                        .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
-                        // Detail/history reads are shared by customers and staff; ownership is enforced in the service.
-                        .requestMatchers(HttpMethod.GET, "/api/v1/appointments/**", "/api/v1/customer/appointments/**")
-                        .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
-                        .requestMatchers("/api/v1/appointments", "/api/v1/appointments/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
-                        .requestMatchers("/api/v1/tickets", "/api/v1/tickets/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
-                        .requestMatchers("/api/v1/check-in", "/api/v1/check-in/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
-                        .requestMatchers("/api/v1/queue", "/api/v1/queue/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
-                        .requestMatchers("/api/v1/notifications", "/api/v1/notifications/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/feedbacks", "/api/v1/feedbacks/**").hasRole("TENANT_ADMIN")
-                        .requestMatchers("/api/v1/dashboard", "/api/v1/dashboard/**").hasRole("TENANT_ADMIN")
-                        // 2. Public endpoints
-                        .requestMatchers(
-                                "/api/v1/public",
-                                "/api/v1/public/**",
-                                "/api/v1/auth",
-                                "/api/v1/auth/**",
-                                "/api/v1/health",
-                                "/api/v1/health/**",
-                                "/actuator",
-                                "/actuator/**",
-                                "/v3/api-docs",
-                                "/v3/api-docs/**",
-                                "/swagger-ui",
-                                "/swagger-ui/**",
-                                "/swagger-ui.html",
-                                "/scalar",
-                                "/scalar/**",
-                                "/scalar.html",
-                                "/docs",
-                                "/docs/**"
-                        ).permitAll()
-                        // 3. Central Superadmin & Platform endpoints (only SUPERADMIN accepted)
-                        .requestMatchers("/api/v1/central/**").hasRole("SUPERADMIN")
-                        // 4. Tenant Admin endpoints
-                        .requestMatchers("/api/v1/tenant/admin/**").hasRole("TENANT_ADMIN")
-                        // 5. Counter Staff endpoints
-                        .requestMatchers("/api/v1/tenant/counter/**").hasRole("COUNTER_STAFF")
-                        // 6. End-User customer endpoints
-                        .requestMatchers("/api/v1/customer/**").hasRole("END_USER")
-                        // 7. Any other request must be authenticated
-                        .anyRequest().authenticated()
-                )
+                        authorize
+                                .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC).permitAll()
+                                // 1. Authenticated Auth endpoints for Tenant Admin
+                                .requestMatchers("/api/v1/staff", "/api/v1/staff/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/auth/staff", "/api/v1/auth/staff/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/auth/idp", "/api/v1/auth/idp/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/services", "/api/v1/services/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/calendar", "/api/v1/calendar/**").hasRole("TENANT_ADMIN")
+                                // Facility-wide appointment listings are staff-only; END_USER uses /my and ownership-checked detail endpoints
+                                .requestMatchers(HttpMethod.GET, "/api/v1/appointments", "/api/v1/customer/appointments")
+                                .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
+                                // Detail/history reads are shared by customers and staff; ownership is enforced in the service.
+                                .requestMatchers(HttpMethod.GET, "/api/v1/appointments/**", "/api/v1/customer/appointments/**")
+                                .hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
+                                .requestMatchers("/api/v1/appointments", "/api/v1/appointments/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
+                                .requestMatchers("/api/v1/tickets", "/api/v1/tickets/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF", "END_USER")
+                                .requestMatchers("/api/v1/check-in", "/api/v1/check-in/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
+                                .requestMatchers("/api/v1/queue", "/api/v1/queue/**").hasAnyRole("TENANT_ADMIN", "COUNTER_STAFF")
+                                .requestMatchers("/api/v1/notifications", "/api/v1/notifications/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/feedbacks", "/api/v1/feedbacks/**").hasRole("TENANT_ADMIN")
+                                .requestMatchers("/api/v1/dashboard", "/api/v1/dashboard/**").hasRole("TENANT_ADMIN")
+                                // 2. Public endpoints
+                                .requestMatchers(
+                                        "/api/v1/public",
+                                        "/api/v1/public/**",
+                                        "/api/v1/auth",
+                                        "/api/v1/auth/**",
+                                        "/api/v1/health",
+                                        "/api/v1/health/**"
+                                ).permitAll();
+                        // Opt-in API documentation endpoints for local development only (disabled by default)
+                        if (apiDocsEnabled) {
+                            authorize.requestMatchers(
+                                    "/v3/api-docs",
+                                    "/v3/api-docs/**",
+                                    "/swagger-ui",
+                                    "/swagger-ui/**",
+                                    "/swagger-ui.html",
+                                    "/scalar",
+                                    "/scalar/**",
+                                    "/scalar.html",
+                                    "/docs",
+                                    "/docs/**"
+                            ).permitAll();
+                        }
+                        authorize
+                                // 3. Actuator, Central Superadmin & Platform endpoints (only SUPERADMIN accepted)
+                                .requestMatchers("/actuator", "/actuator/**").hasRole("SUPERADMIN")
+                                .requestMatchers("/api/v1/central/**").hasRole("SUPERADMIN")
+                                // 4. Tenant Admin endpoints
+                                .requestMatchers("/api/v1/tenant/admin/**").hasRole("TENANT_ADMIN")
+                                // 5. Counter Staff endpoints
+                                .requestMatchers("/api/v1/tenant/counter/**").hasRole("COUNTER_STAFF")
+                                // 6. End-User customer endpoints
+                                .requestMatchers("/api/v1/customer/**").hasRole("END_USER")
+                                // 7. Any other request must be authenticated
+                                .anyRequest().authenticated();
+                })
                 .oauth2ResourceServer(oauth2 -> {
                     DefaultBearerTokenResolver defaultResolver = new DefaultBearerTokenResolver();
                     oauth2.bearerTokenResolver(request -> {
@@ -307,15 +320,19 @@ public class SecurityConfig implements WebMvcConfigurer {
         if (uri.startsWith("/api/v1/staff") || uri.startsWith("/api/v1/auth/staff") || uri.startsWith("/api/v1/auth/idp")) {
             return false;
         }
-        return uri.startsWith("/api/v1/public")
+        if (uri.startsWith("/api/v1/public")
                 || uri.startsWith("/api/v1/auth")
-                || uri.startsWith("/api/v1/health")
-                || uri.startsWith("/actuator")
-                || uri.startsWith("/v3/api-docs")
-                || uri.startsWith("/swagger-ui")
-                || uri.startsWith("/scalar")
-                || uri.startsWith("/docs")
-                || uri.equals("/scalar.html");
+                || uri.startsWith("/api/v1/health")) {
+            return true;
+        }
+        if (apiDocsEnabled) {
+            return uri.startsWith("/v3/api-docs")
+                    || uri.startsWith("/swagger-ui")
+                    || uri.startsWith("/scalar")
+                    || uri.startsWith("/docs")
+                    || uri.equals("/scalar.html");
+        }
+        return false;
     }
 
     @Override

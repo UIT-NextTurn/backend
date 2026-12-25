@@ -150,6 +150,15 @@ nextturn:
       window-seconds: ${SSE_RATE_LIMIT_WINDOW_SECONDS:60}
 
 # -------------------------------------------------------------------
+# OpenAPI / Swagger / Scalar API Documentation (disabled by default)
+# -------------------------------------------------------------------
+springdoc:
+  api-docs:
+    enabled: ${API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${API_DOCS_ENABLED:false}
+
+# -------------------------------------------------------------------
 # Structured Logging Pattern (MDC traceId & tenantCode)
 # -------------------------------------------------------------------
 logging:

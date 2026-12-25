@@ -52,7 +52,7 @@ class EndpointSecurityIntegrationTest {
     private KeycloakJwtAuthenticationConverter authenticationConverter;
 
     @Test
-    @DisplayName("Public endpoints (/api/v1/public/**, /api/v1/auth/**) should be accessible without authentication")
+    @DisplayName("Public endpoints (/api/v1/public/**, /api/v1/auth/**, /api/v1/health) should be accessible without authentication")
     void publicEndpointsShouldPermitAll() throws Exception {
         mockMvc.perform(get("/api/v1/public/ping"))
                 .andExpect(status().isOk())
@@ -61,6 +61,39 @@ class EndpointSecurityIntegrationTest {
         mockMvc.perform(get("/api/v1/auth/login"))
                 .andExpect(status().isOk())
                 .andExpect(content().string("auth-ok"));
+
+        mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("health-ok"));
+    }
+
+    @Test
+    @DisplayName("API docs and actuator endpoints should return 401 when unauthenticated by default")
+    void apiDocsAndActuatorShouldRequireAuthenticationByDefault() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/swagger-ui/index.html"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/docs"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/scalar"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/scalar.html"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isUnauthorized());
+
+        // Non-SUPERADMIN authenticated users must also be denied actuator access
+        AbstractAuthenticationToken tenantAdminAuth = authenticationConverter.convert(
+                createMockJwt("TENANT_ADMIN", "admin@clinic1.com", "clinic1")
+        );
+        mockMvc.perform(get("/actuator/health").with(authentication(tenantAdminAuth)))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -192,6 +225,11 @@ class EndpointSecurityIntegrationTest {
         @GetMapping("/api/v1/auth/login")
         public ResponseEntity<String> authLogin() {
             return ResponseEntity.ok("auth-ok");
+        }
+
+        @GetMapping("/api/v1/health")
+        public ResponseEntity<String> health() {
+            return ResponseEntity.ok("health-ok");
         }
 
         @GetMapping("/api/v1/central/dashboard")

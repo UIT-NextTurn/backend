@@ -36,7 +36,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.forwardedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -269,19 +268,17 @@ class TenantAuthControllerTest {
     }
 
     @Test
-    @DisplayName("GET /docs should be accessible and forward to /scalar.html")
-    void shouldPermitDocsAndForwardToScalar() throws Exception {
+    @DisplayName("GET /docs should return 401 when API docs are disabled by default")
+    void shouldRejectDocsByDefault() throws Exception {
         mockMvc.perform(get("/docs"))
-                .andExpect(status().isOk())
-                .andExpect(forwardedUrl("/scalar.html"));
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
-    @DisplayName("GET /scalar should be accessible and forward to /scalar.html")
-    void shouldPermitScalarAndForwardToScalar() throws Exception {
+    @DisplayName("GET /scalar should return 401 when API docs are disabled by default")
+    void shouldRejectScalarByDefault() throws Exception {
         mockMvc.perform(get("/scalar"))
-                .andExpect(status().isOk())
-                .andExpect(forwardedUrl("/scalar.html"));
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
