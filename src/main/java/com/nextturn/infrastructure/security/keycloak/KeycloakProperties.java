@@ -28,6 +28,12 @@ public record KeycloakProperties(
         if (clientId == null || clientId.isBlank()) {
             clientId = "nextturn-backend";
         }
+        if (clientSecret != null) {
+            String trimmedSecret = clientSecret.trim();
+            if (trimmedSecret.startsWith("${") && trimmedSecret.endsWith("}")) {
+                clientSecret = null;
+            }
+        }
         if (realm == null || realm.isBlank()) {
             realm = "nextturn";
         }

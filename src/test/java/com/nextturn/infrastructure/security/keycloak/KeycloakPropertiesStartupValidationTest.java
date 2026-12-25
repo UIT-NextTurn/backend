@@ -2,7 +2,6 @@ package com.nextturn.infrastructure.security.keycloak;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.PropertySource;
@@ -12,6 +11,7 @@ import org.springframework.mock.env.MockEnvironment;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -37,16 +37,23 @@ class KeycloakPropertiesStartupValidationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("SPRING_DATASOURCE_PASSWORD");
 
-        assertThatThrownBy(() -> Binder.get(env).bind("keycloak", KeycloakProperties.class))
-                .isInstanceOf(BindException.class)
-                .hasRootCauseInstanceOf(IllegalArgumentException.class)
-                .hasStackTraceContaining("KEYCLOAK_CLIENT_SECRET");
+        assertThatThrownBy(() -> env.getProperty("keycloak.client-secret"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("KEYCLOAK_CLIENT_SECRET");
+
+        KeycloakProperties boundProps = Binder.get(env).bind("keycloak", KeycloakProperties.class).orElse(null);
+        assertThat(boundProps).isNotNull();
+        assertThat(boundProps.clientSecret()).isNull();
+        assertThatThrownBy(() -> boundProps.validateClientSecret(env))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("KEYCLOAK_CLIENT_SECRET");
     }
 
     @Test
     @DisplayName("KeycloakProperties rejects null or blank client secret outside explicit test profiles")
     void validateClientSecret_RejectsBlankOutsideTestProfiles() {
-        MockEnvironment prodEnv = new MockEnvironment().withProperty("spring.profiles.active", "prod");
+        MockEnvironment prodEnv = new MockEnvironment();
+        prodEnv.setActiveProfiles("prod");
         KeycloakProperties nullSecret = new KeycloakProperties(
                 "nextturn-backend", null, "nextturn", "http://localhost:8180", null, null
         );
