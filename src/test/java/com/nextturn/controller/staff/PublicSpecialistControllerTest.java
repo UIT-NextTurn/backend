@@ -2,6 +2,7 @@ package com.nextturn.controller.staff;
 
 import com.nextturn.config.CorsConfig;
 import com.nextturn.config.ScalarConfig;
+import com.nextturn.dto.staff.PublicSpecialistAvailabilityResponse;
 import com.nextturn.dto.staff.PublicSpecialistResponse;
 import com.nextturn.exception.GlobalExceptionHandler;
 import com.nextturn.infrastructure.multitenancy.TenantContextFilter;
@@ -86,6 +87,56 @@ class PublicSpecialistControllerTest {
                         .param("tenantCode", "tenant-alpha")
                         .param("serviceId", "srv-1")
                         .param("date", date.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/public/specialists/availability: returns eligible specialists with sorted availableDates and no PII")
+    void shouldReturnEligibleSpecialistsInRange() throws Exception {
+        LocalDate from = LocalDate.of(2026, 12, 11);
+        LocalDate to = LocalDate.of(2026, 12, 16);
+        PublicSpecialistAvailabilityResponse specialist = PublicSpecialistAvailabilityResponse.builder()
+                .id("stf-spec-1")
+                .staffCode("STAFF-0007")
+                .fullName("BS. Nguyễn Thị Lan")
+                .availableDates(List.of(LocalDate.of(2026, 12, 11), LocalDate.of(2026, 12, 13)))
+                .build();
+        when(publicSpecialistQueryService.listEligibleSpecialistsInRange("srv-1", from, to))
+                .thenReturn(List.of(specialist));
+
+        mockMvc.perform(get("/api/v1/public/specialists/availability")
+                        .header("X-Tenant-Code", "tenant-alpha")
+                        .param("serviceId", "srv-1")
+                        .param("fromDate", "2026-12-11")
+                        .param("toDate", "2026-12-16"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.data[0].id").value("stf-spec-1"))
+                .andExpect(jsonPath("$.data[0].staffCode").value("STAFF-0007"))
+                .andExpect(jsonPath("$.data[0].fullName").value("BS. Nguyễn Thị Lan"))
+                .andExpect(jsonPath("$.data[0].availableDates[0]").value("2026-12-11"))
+                .andExpect(jsonPath("$.data[0].availableDates[1]").value("2026-12-13"))
+                .andExpect(jsonPath("$.data[0].phone").doesNotExist())
+                .andExpect(jsonPath("$.data[0].phoneNumber").doesNotExist())
+                .andExpect(jsonPath("$.data[0].email").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/public/specialists/availability: returns empty list when selection is disabled")
+    void shouldReturnEmptyListInRangeWhenDisabled() throws Exception {
+        LocalDate from = LocalDate.of(2026, 12, 11);
+        LocalDate to = LocalDate.of(2026, 12, 16);
+        when(publicSpecialistQueryService.listEligibleSpecialistsInRange("srv-1", from, to))
+                .thenReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/public/specialists/availability")
+                        .param("tenantCode", "tenant-alpha")
+                        .param("serviceId", "srv-1")
+                        .param("fromDate", "2026-12-11")
+                        .param("toDate", "2026-12-16"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value(200))
                 .andExpect(jsonPath("$.data").isArray())

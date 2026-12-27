@@ -193,6 +193,11 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     }
 
     @Override
+    public List<LocalDate> getAvailableSlotDatesForBooking(String serviceId, LocalDate fromDate, LocalDate toDate) {
+        return queryService.getAvailableSlotDatesForBooking(serviceId, fromDate, toDate);
+    }
+
+    @Override
     public AppointmentResponse lookupAppointment(String appointmentCode, String customerPhone) {
         return queryService.lookupAppointment(appointmentCode, customerPhone);
     }

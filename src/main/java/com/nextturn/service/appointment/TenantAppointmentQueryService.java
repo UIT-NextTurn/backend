@@ -19,6 +19,13 @@ public interface TenantAppointmentQueryService {
     List<TimeSlotResponse> getAvailableSlotsForBooking(String serviceId, LocalDate appointmentDate);
 
     /**
+     * Queries sorted distinct dates within {@code [fromDate, toDate]} that have at least one
+     * policy-compliant available time slot with remaining capacity. Returns an empty list rather
+     * than throwing 404 when no dates have open slots.
+     */
+    List<LocalDate> getAvailableSlotDatesForBooking(String serviceId, LocalDate fromDate, LocalDate toDate);
+
+    /**
      * Looks up a customer appointment by exact match of appointment code and phone number (REQ-APT-04).
      */
     AppointmentResponse lookupAppointment(String appointmentCode, String customerPhone);

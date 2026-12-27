@@ -189,6 +189,37 @@ public interface TenantShiftRepository extends JpaRepository<TenantShift, String
     );
 
     /**
+     * Finds eligible, active SPECIALIST staff and their scheduled work dates across an inclusive
+     * date range {@code [fromDate, toDate]} using {@code idx_tenant__shifts_date_service (work_date, service_id)}.
+     * Applies the exact same active, non-deleted, scheduled shift, and service assignment predicates
+     * as {@link #findEligibleSpecialistsForServiceOnDate(String, LocalDate)}.
+     */
+    @Query("""
+        SELECT DISTINCT new com.nextturn.dto.staff.PublicSpecialistDateRow(
+            st.id, st.staffCode, st.fullName, s.workDate
+        )
+        FROM TenantShift s
+        JOIN s.staff st
+        WHERE s.workDate >= :fromDate
+          AND s.workDate <= :toDate
+          AND s.service.id = :serviceId
+          AND s.status = 'SCHEDULED'
+          AND st.role = 'SPECIALIST'
+          AND st.status = 'ACTIVE'
+          AND st.isDeleted = false
+          AND EXISTS (
+              SELECT 1 FROM TenantStaffServiceAssignment ssa
+              WHERE ssa.staff.id = st.id AND ssa.service.id = :serviceId
+          )
+        ORDER BY st.staffCode ASC, s.workDate ASC
+    """)
+    List<com.nextturn.dto.staff.PublicSpecialistDateRow> findEligibleSpecialistDatesInRange(
+            @Param("serviceId") String serviceId,
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate
+    );
+
+    /**
      * Checks a staff member has a SCHEDULED shift for the service on {@code workDate} that fully
      * covers the appointment slot window.
      */

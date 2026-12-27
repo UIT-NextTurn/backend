@@ -37,6 +37,32 @@ public interface TenantTimeSlotRepository extends JpaRepository<TenantTimeSlot, 
             @Param("status") TimeSlotStatus status
     );
 
+    /**
+     * Returns sorted distinct dates within {@code [fromDate, toDate]} that have at least one
+     * {@code AVAILABLE} slot with remaining capacity ({@code capacityPerSlot > bookedCount})
+     * satisfying the lead-time threshold {@code (earliestDate, earliestTime)}.
+     * Uses {@code idx_tenant__slots_query (service_id, work_date, status)}.
+     */
+    @Query("""
+        SELECT DISTINCT ts.workDate
+        FROM TenantTimeSlot ts
+        WHERE ts.service.id = :serviceId
+          AND ts.workDate >= :fromDate
+          AND ts.workDate <= :toDate
+          AND ts.status = :status
+          AND ts.capacityPerSlot > ts.bookedCount
+          AND (ts.workDate > :earliestDate OR ts.slotStart >= :earliestTime)
+        ORDER BY ts.workDate ASC
+    """)
+    List<LocalDate> findAvailableDatesInRange(
+            @Param("serviceId") String serviceId,
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate,
+            @Param("status") TimeSlotStatus status,
+            @Param("earliestDate") LocalDate earliestDate,
+            @Param("earliestTime") LocalTime earliestTime
+    );
+
     @Query("SELECT ts FROM TenantTimeSlot ts WHERE ts.service.id = :serviceId AND ts.workDate = :workDate AND ts.slotStart = :slotStart AND ts.slotEnd = :slotEnd")
     Optional<TenantTimeSlot> findByServiceIdAndWorkDateAndSlotStartAndSlotEnd(
             @Param("serviceId") String serviceId,

@@ -267,4 +267,44 @@ class PublicAppointmentControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.slotId").value("slot-new-99"));
     }
+
+    @Test
+    @DisplayName("GET /api/v1/public/appointments/slots/availability - returns sorted available dates in range")
+    void shouldReturnAvailableSlotDatesInRange() throws Exception {
+        LocalDate fromDate = LocalDate.of(2026, 12, 12);
+        LocalDate toDate = LocalDate.of(2026, 12, 31);
+        when(appointmentService.getAvailableSlotDatesForBooking("srv-1", fromDate, toDate))
+                .thenReturn(java.util.List.of(LocalDate.of(2026, 12, 13), LocalDate.of(2026, 12, 18)));
+
+        mockMvc.perform(get("/api/v1/public/appointments/slots/availability")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .param("serviceId", "srv-1")
+                        .param("fromDate", "2026-12-12")
+                        .param("toDate", "2026-12-31"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data[0]").value("2026-12-13"))
+                .andExpect(jsonPath("$.data[1]").value("2026-12-18"));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/public/appointments/slots/availability - returns empty list (HTTP 200) rather than 404 when no slots are open")
+    void shouldReturnEmptyAvailableSlotDatesInsteadOf404() throws Exception {
+        LocalDate fromDate = LocalDate.of(2026, 12, 12);
+        LocalDate toDate = LocalDate.of(2026, 12, 31);
+        when(appointmentService.getAvailableSlotDatesForBooking("srv-1", fromDate, toDate))
+                .thenReturn(java.util.List.of());
+
+        mockMvc.perform(get("/api/v1/public/appointments/slots/availability")
+                        .header("X-Tenant-Code", "clinic-alpha")
+                        .param("serviceId", "srv-1")
+                        .param("fromDate", "2026-12-12")
+                        .param("toDate", "2026-12-31"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.data").isEmpty());
+    }
 }

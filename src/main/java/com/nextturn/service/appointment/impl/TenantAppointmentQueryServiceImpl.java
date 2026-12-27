@@ -80,6 +80,19 @@ public class TenantAppointmentQueryServiceImpl extends BaseService implements Te
 
     @Override
     @Transactional(readOnly = true)
+    public List<LocalDate> getAvailableSlotDatesForBooking(String serviceId, LocalDate fromDate, LocalDate toDate) {
+        if (serviceId == null || serviceId.isBlank() || fromDate == null || toDate == null) {
+            throw new AppointmentException(AppointmentErrorCode.INVALID_CUSTOMER_INFO, "Mã dịch vụ và khoảng ngày đặt hẹn là bắt buộc.");
+        }
+        if (toDate.isBefore(fromDate)) {
+            return List.of();
+        }
+        List<LocalDate> availableDates = timeSlotQueryService.getAvailableDatesInRange(serviceId.trim(), fromDate, toDate);
+        return availableDates != null ? availableDates : List.of();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public AppointmentResponse lookupAppointment(String appointmentCode, String customerPhone) {
         if (appointmentCode == null || appointmentCode.isBlank() || customerPhone == null || customerPhone.isBlank()) {
             throw new AppointmentException(AppointmentErrorCode.APPOINTMENT_NOT_FOUND);

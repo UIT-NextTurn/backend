@@ -21,6 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -31,6 +33,9 @@ import java.util.stream.Collectors;
 @Service
 public class TenantTimeSlotQueryServiceImpl extends BaseService implements TenantTimeSlotQueryService {
 
+    public static final int MAX_BOOKING_WINDOW_CAP_DAYS = 60;
+    private static final int DEFAULT_MIN_LEAD_TIME_HOURS = 2;
+    private static final int DEFAULT_MAX_ADVANCE_BOOKING_DAYS = 30;
     private static final Logger log = LoggerFactory.getLogger(TenantTimeSlotQueryServiceImpl.class);
 
     private final TenantTimeSlotRepository timeSlotRepository;
@@ -128,6 +133,54 @@ public class TenantTimeSlotQueryServiceImpl extends BaseService implements Tenan
         return slots.stream()
                 .map(TimeSlotResponse::fromEntity)
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<LocalDate> getAvailableDatesInRange(String serviceId, LocalDate fromDate, LocalDate toDate) {
+        if (serviceId == null || serviceId.isBlank() || fromDate == null || toDate == null || toDate.isBefore(fromDate)) {
+            return List.of();
+        }
+
+        CalendarSettingsResponse settings = calendarSettingsService != null
+                ? calendarSettingsService.getSettings()
+                : null;
+        int minLeadHours = settings != null && settings.getMinLeadTimeHours() != null
+                ? Math.max(0, settings.getMinLeadTimeHours())
+                : DEFAULT_MIN_LEAD_TIME_HOURS;
+        int maxAdvanceDays = settings != null && settings.getMaxAdvanceBookingDays() != null
+                ? Math.max(0, settings.getMaxAdvanceBookingDays())
+                : DEFAULT_MAX_ADVANCE_BOOKING_DAYS;
+
+        int cappedAdvanceDays = Math.min(maxAdvanceDays, MAX_BOOKING_WINDOW_CAP_DAYS - 1);
+        LocalDate today = LocalDate.now();
+        LocalDate maxAllowedDate = today.plusDays(cappedAdvanceDays);
+
+        LocalDateTime earliestAllowedStart = LocalDateTime.now().plusHours(minLeadHours);
+        if (earliestAllowedStart.getNano() > 0) {
+            earliestAllowedStart = earliestAllowedStart.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
+        }
+        LocalDate earliestDate = earliestAllowedStart.toLocalDate();
+        LocalTime earliestTime = earliestAllowedStart.toLocalTime();
+
+        LocalDate effectiveFromDate = fromDate.isBefore(today) ? today : fromDate;
+        if (effectiveFromDate.isBefore(earliestDate)) {
+            effectiveFromDate = earliestDate;
+        }
+        LocalDate effectiveToDate = toDate.isAfter(maxAllowedDate) ? maxAllowedDate : toDate;
+        if (effectiveToDate.isBefore(effectiveFromDate)) {
+            return List.of();
+        }
+
+        List<LocalDate> dates = timeSlotRepository.findAvailableDatesInRange(
+                serviceId.trim(),
+                effectiveFromDate,
+                effectiveToDate,
+                TimeSlotStatus.AVAILABLE,
+                earliestDate,
+                earliestTime
+        );
+        return dates != null ? dates : List.of();
     }
 }
 

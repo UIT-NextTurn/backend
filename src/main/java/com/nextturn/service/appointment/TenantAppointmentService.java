@@ -26,6 +26,18 @@ public interface TenantAppointmentService {
     List<TimeSlotResponse> getAvailableSlotsForBooking(String serviceId, LocalDate appointmentDate);
 
     /**
+     * Queries sorted distinct dates within {@code [fromDate, toDate]} that have at least one
+     * policy-compliant available time slot with remaining capacity. Returns an empty list rather
+     * than throwing 404 when no dates have open slots.
+     *
+     * @param serviceId service UUID
+     * @param fromDate  inclusive start date
+     * @param toDate    inclusive end date
+     * @return sorted list of dates with open slots
+     */
+    List<LocalDate> getAvailableSlotDatesForBooking(String serviceId, LocalDate fromDate, LocalDate toDate);
+
+    /**
      * Temporarily holds an available time slot for 10 minutes using distributed locking (REQ-APT-02).
      *
      * @param slotId         time slot UUID

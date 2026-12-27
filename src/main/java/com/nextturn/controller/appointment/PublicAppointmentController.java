@@ -68,6 +68,28 @@ public class PublicAppointmentController extends BaseController {
         return ResponseEntity.ok(BaseResponse.ok("Lấy danh sách khung giờ trống khả dụng thành công", slots));
     }
 
+    @GetMapping("/slots/availability")
+    @Operation(
+            summary = "Tra cứu danh sách ngày còn khung giờ trống trong khoảng ngày",
+            description = "Returns sorted dates within [fromDate, toDate] having at least one AVAILABLE slot with "
+                    + "remaining capacity satisfying facility min_lead_time_hours and max_advance_booking_days "
+                    + "(capped at 60 inclusive dates). Returns an empty list (HTTP 200) when no dates have open slots."
+    )
+    public ResponseEntity<BaseResponse<List<LocalDate>>> getAvailableSlotDates(
+            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
+            @RequestParam(required = false) String tenantCode,
+            @Parameter(description = "Service UUID", required = true) @RequestParam String serviceId,
+            @Parameter(description = "Inclusive start date (YYYY-MM-DD)", required = true)
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @Parameter(description = "Inclusive end date (YYYY-MM-DD)", required = true)
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate
+    ) {
+        ensureTenantContext(headerTenantCode, tenantCode);
+        List<LocalDate> availableDates =
+                appointmentService.getAvailableSlotDatesForBooking(serviceId, fromDate, toDate);
+        return ResponseEntity.ok(BaseResponse.ok("Lấy danh sách ngày khả dụng thành công", availableDates));
+    }
+
     @PostMapping("/slots/{slotId}/hold")
     @Operation(
             summary = "Khóa giữ chỗ khung giờ tạm thời 10 phút (REQ-APT-02)",
