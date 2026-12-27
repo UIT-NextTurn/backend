@@ -6,6 +6,7 @@ import com.nextturn.dto.calendar.TimeSlotResponse;
 import com.nextturn.entity.CentralGlobalUserAppointment;
 import com.nextturn.entity.CentralTenant;
 import com.nextturn.entity.TenantAppointment;
+import com.nextturn.enums.AppointmentStatus;
 import com.nextturn.exception.appointment.AppointmentErrorCode;
 import com.nextturn.exception.appointment.AppointmentException;
 import com.nextturn.repository.appointment.CentralGlobalUserAppointmentRepository;
@@ -135,11 +136,28 @@ public class TenantAppointmentQueryServiceImpl extends BaseService implements Te
     @Override
     @Transactional(readOnly = true)
     public List<AppointmentResponse> getAllTenantAppointments() {
+        return getAllTenantAppointments(null, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AppointmentResponse> getAllTenantAppointments(LocalDate workDate, AppointmentStatus status) {
         String tenantCode = resolveCurrentTenantCode();
         String tenantName = resolveTenantName(tenantCode);
         int cancelDeadlineHours = resolveCancellationDeadlineHours();
 
-        return appointmentRepository.findAllWithDetails().stream()
+        List<TenantAppointment> appointments;
+        if (workDate != null && status != null) {
+            appointments = appointmentRepository.findByWorkDateAndStatusWithDetails(workDate, status);
+        } else if (workDate != null) {
+            appointments = appointmentRepository.findByWorkDateWithDetails(workDate);
+        } else if (status != null) {
+            appointments = appointmentRepository.findByStatusWithDetails(status);
+        } else {
+            appointments = appointmentRepository.findAllWithDetails();
+        }
+
+        return appointments.stream()
                 .map(apt -> AppointmentResponse.fromEntity(
                         apt,
                         tenantCode,

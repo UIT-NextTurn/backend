@@ -30,6 +30,7 @@ import java.time.LocalTime;
         name = "tenant__time_slots",
         indexes = {
                 @Index(name = "idx_tenant__slots_query", columnList = "service_id, work_date, status"),
+                @Index(name = "idx_tenant__slots_work_date_start", columnList = "work_date, slot_start"),
                 @Index(name = "idx_tenant__slots_hold", columnList = "holding_token, holding_expires_at")
         }
 )

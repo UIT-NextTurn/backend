@@ -75,6 +75,40 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
     """)
     List<TenantAppointment> findAllWithDetails();
 
+    @Query("""
+        SELECT a FROM TenantAppointment a
+        LEFT JOIN FETCH a.service
+        LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
+        WHERE s.workDate = :workDate
+          AND a.status = :status
+        ORDER BY s.workDate DESC, s.slotStart DESC, a.createdAt DESC
+    """)
+    List<TenantAppointment> findByWorkDateAndStatusWithDetails(
+            @Param("workDate") java.time.LocalDate workDate,
+            @Param("status") AppointmentStatus status
+    );
+
+    @Query("""
+        SELECT a FROM TenantAppointment a
+        LEFT JOIN FETCH a.service
+        LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
+        WHERE s.workDate = :workDate
+        ORDER BY s.workDate DESC, s.slotStart DESC, a.createdAt DESC
+    """)
+    List<TenantAppointment> findByWorkDateWithDetails(@Param("workDate") java.time.LocalDate workDate);
+
+    @Query("""
+        SELECT a FROM TenantAppointment a
+        LEFT JOIN FETCH a.service
+        LEFT JOIN FETCH a.slot s
+        LEFT JOIN FETCH a.requestedProvider
+        WHERE a.status = :status
+        ORDER BY s.workDate DESC, s.slotStart DESC, a.createdAt DESC
+    """)
+    List<TenantAppointment> findByStatusWithDetails(@Param("status") AppointmentStatus status);
+
     boolean existsByAppointmentCodeIgnoreCase(String appointmentCode);
 
     long countByAppointmentCodeStartingWith(String prefix);

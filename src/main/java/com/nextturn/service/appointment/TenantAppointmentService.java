@@ -6,6 +6,7 @@ import com.nextturn.dto.appointment.CreateAppointmentRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
 import com.nextturn.dto.calendar.SlotHoldingResponse;
 import com.nextturn.dto.calendar.TimeSlotResponse;
+import com.nextturn.enums.AppointmentStatus;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -103,6 +104,16 @@ public interface TenantAppointmentService {
      * @return list of tenant appointments
      */
     List<AppointmentResponse> getAllTenantAppointments();
+
+    /**
+     * Retrieves appointments for the current tenant facility optionally filtered by
+     * scheduled slot work date and/or appointment status (for Tenant Admin / Counter Staff).
+     *
+     * @param workDate optional ISO date filter matched against the appointment's slot work date
+     * @param status   optional appointment lifecycle status filter
+     * @return list of matching tenant appointments ordered by workDate DESC, slotStart DESC, createdAt DESC
+     */
+    List<AppointmentResponse> getAllTenantAppointments(LocalDate workDate, AppointmentStatus status);
 
     /**
      * Retrieves a single appointment by ID in the current tenant facility while enforcing ownership.

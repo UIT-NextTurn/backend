@@ -31,6 +31,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -190,6 +191,75 @@ class TenantAppointmentControllerTest {
                         .with(authentication(auth("COUNTER_STAFF", "staff-1")))
                         .header("X-Tenant-Code", TENANT_CODE))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/appointments?workDate&status - forwards both filters to service")
+    void staffCanFilterAppointmentsByWorkDateAndStatus() throws Exception {
+        LocalDate workDate = LocalDate.of(2026, 12, 20);
+        when(appointmentService.getAllTenantAppointments(workDate, AppointmentStatus.CONFIRMED))
+                .thenReturn(List.of(sampleAppointment("cust-1")));
+
+        mockMvc.perform(get("/api/v1/appointments")
+                        .with(authentication(auth("COUNTER_STAFF", "staff-1")))
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("workDate", "2026-12-20")
+                        .param("status", "CONFIRMED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data[0].id").value("apt-1"))
+                .andExpect(jsonPath("$.data[0].status").value("CONFIRMED"));
+
+        verify(appointmentService).getAllTenantAppointments(workDate, AppointmentStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/appointments?workDate - forwards workDate filter only")
+    void staffCanFilterAppointmentsByWorkDateOnly() throws Exception {
+        LocalDate workDate = LocalDate.of(2026, 12, 20);
+        when(appointmentService.getAllTenantAppointments(workDate, null))
+                .thenReturn(List.of(sampleAppointment("cust-1")));
+
+        mockMvc.perform(get("/api/v1/appointments")
+                        .with(authentication(auth("TENANT_ADMIN", "admin-1")))
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("workDate", "2026-12-20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value("apt-1"));
+
+        verify(appointmentService).getAllTenantAppointments(workDate, null);
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/appointments?status - forwards status filter only")
+    void staffCanFilterAppointmentsByStatusOnly() throws Exception {
+        when(appointmentService.getAllTenantAppointments(null, AppointmentStatus.CANCELLED))
+                .thenReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/appointments")
+                        .with(authentication(auth("TENANT_ADMIN", "admin-1")))
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("status", "CANCELLED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+
+        verify(appointmentService).getAllTenantAppointments(null, AppointmentStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/appointments - rejects invalid workDate or status query parameters with 400")
+    void rejectsInvalidAppointmentFilterParams() throws Exception {
+        mockMvc.perform(get("/api/v1/appointments")
+                        .with(authentication(auth("COUNTER_STAFF", "staff-1")))
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("workDate", "20-12-2026"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/v1/appointments")
+                        .with(authentication(auth("COUNTER_STAFF", "staff-1")))
+                        .header("X-Tenant-Code", TENANT_CODE)
+                        .param("status", "NOT_A_STATUS"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

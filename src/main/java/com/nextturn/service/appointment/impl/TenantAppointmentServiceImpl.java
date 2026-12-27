@@ -208,6 +208,11 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     }
 
     @Override
+    public List<AppointmentResponse> getAllTenantAppointments(LocalDate workDate, AppointmentStatus status) {
+        return queryService.getAllTenantAppointments(workDate, status);
+    }
+
+    @Override
     public AppointmentResponse getAppointmentById(String appointmentId, String authenticatedUserId, boolean isAdminOrStaff) {
         return queryService.getAppointmentById(appointmentId, authenticatedUserId, isAdminOrStaff);
     }

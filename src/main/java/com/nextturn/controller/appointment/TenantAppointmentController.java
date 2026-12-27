@@ -8,6 +8,7 @@ import com.nextturn.dto.appointment.AppointmentResponse;
 import com.nextturn.dto.appointment.CancelAppointmentRequest;
 import com.nextturn.dto.appointment.CreateAppointmentRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
+import com.nextturn.enums.AppointmentStatus;
 import com.nextturn.infrastructure.security.annotation.CurrentUser;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.service.appointment.TenantAppointmentService;
@@ -15,6 +16,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -64,13 +67,17 @@ public class TenantAppointmentController extends BaseController {
     @GetMapping
     @Operation(
             summary = "Danh sách toàn bộ lịch hẹn của cơ sở (Admin / Nhân viên quầy)",
-            description = "Returns all appointments for the current facility."
+            description = "Returns appointments for the current facility, optionally filtered by scheduled workDate and/or status."
     )
     public ResponseEntity<BaseResponse<List<AppointmentResponse>>> getAllAppointments(
-            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode
+            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate workDate,
+            @RequestParam(required = false) AppointmentStatus status
     ) {
         ensureTenantContext(headerTenantCode, null);
-        List<AppointmentResponse> appointments = appointmentService.getAllTenantAppointments();
+        List<AppointmentResponse> appointments = (workDate == null && status == null)
+                ? appointmentService.getAllTenantAppointments()
+                : appointmentService.getAllTenantAppointments(workDate, status);
         return ResponseEntity.ok(BaseResponse.ok("Lấy danh sách cuộc hẹn của cơ sở thành công", appointments));
     }
 

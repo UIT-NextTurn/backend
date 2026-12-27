@@ -610,4 +610,58 @@ class TenantAppointmentServiceTest {
 
         assertThat(response.getAppointmentCode()).isEqualTo("APT-20261125-0001");
     }
+
+    @Test
+    @DisplayName("getAllTenantAppointments delegates to findAllWithDetails when both filters are omitted")
+    void getAllTenantAppointments_NoFilters_UsesUnfilteredQuery() {
+        TenantAppointment apt = ownedAppointment("user-uuid-999");
+        when(appointmentRepository.findAllWithDetails()).thenReturn(List.of(apt));
+
+        List<AppointmentResponse> results = appointmentService.getAllTenantAppointments();
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).getAppointmentCode()).isEqualTo("APT-20261125-0001");
+        verify(appointmentRepository).findAllWithDetails();
+    }
+
+    @Test
+    @DisplayName("getAllTenantAppointments(workDate, status) uses combined repository query when both are provided")
+    void getAllTenantAppointments_WorkDateAndStatus_UsesCombinedQuery() {
+        LocalDate workDate = heldSlot.getWorkDate();
+        TenantAppointment apt = ownedAppointment("user-uuid-999");
+        when(appointmentRepository.findByWorkDateAndStatusWithDetails(workDate, AppointmentStatus.CONFIRMED))
+                .thenReturn(List.of(apt));
+
+        List<AppointmentResponse> results =
+                appointmentService.getAllTenantAppointments(workDate, AppointmentStatus.CONFIRMED);
+
+        assertThat(results).hasSize(1);
+        verify(appointmentRepository).findByWorkDateAndStatusWithDetails(workDate, AppointmentStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("getAllTenantAppointments(workDate, null) uses workDate-only repository query")
+    void getAllTenantAppointments_WorkDateOnly_UsesWorkDateQuery() {
+        LocalDate workDate = heldSlot.getWorkDate();
+        TenantAppointment apt = ownedAppointment("user-uuid-999");
+        when(appointmentRepository.findByWorkDateWithDetails(workDate)).thenReturn(List.of(apt));
+
+        List<AppointmentResponse> results = appointmentService.getAllTenantAppointments(workDate, null);
+
+        assertThat(results).hasSize(1);
+        verify(appointmentRepository).findByWorkDateWithDetails(workDate);
+    }
+
+    @Test
+    @DisplayName("getAllTenantAppointments(null, status) uses status-only repository query")
+    void getAllTenantAppointments_StatusOnly_UsesStatusQuery() {
+        TenantAppointment apt = ownedAppointment("user-uuid-999");
+        when(appointmentRepository.findByStatusWithDetails(AppointmentStatus.CONFIRMED)).thenReturn(List.of(apt));
+
+        List<AppointmentResponse> results =
+                appointmentService.getAllTenantAppointments(null, AppointmentStatus.CONFIRMED);
+
+        assertThat(results).hasSize(1);
+        verify(appointmentRepository).findByStatusWithDetails(AppointmentStatus.CONFIRMED);
+    }
 }
