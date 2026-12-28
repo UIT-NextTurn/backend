@@ -137,8 +137,8 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
         }
 
         ZoneId tenantZone = resolveTenantZoneId();
+        // Strictly server-authoritative UTC time; never derive check-in "now" from clientTimestamp
         Instant now = Instant.now(clock);
-        TenantTimeUtils.normalizeClientTimestamp(request.getClientTimestamp());
 
         TenantTimeSlot slot = appointment.getSlot();
         Instant slotStartAt = TenantTimeUtils.resolveSlotStartInstant(slot, tenantZone);

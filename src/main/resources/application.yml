@@ -38,6 +38,8 @@ spring:
     properties:
       hibernate:
         format_sql: ${SPRING_JPA_FORMAT_SQL:false}
+        jdbc:
+          time_zone: ${HIBERNATE_JDBC_TIME_ZONE:UTC}
 
   # -------------------------------------------------------------------
   # Jackson Date/Time Formatting

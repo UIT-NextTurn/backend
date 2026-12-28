@@ -93,6 +93,9 @@ public final class TenantTimeUtils {
 
     /**
      * Converts an offset-naive local date and time in {@code zone} to a UTC {@link Instant}.
+     * <p>
+     * Uses deterministic {@link ZonedDateTime#of(LocalDate, LocalTime, ZoneId)} rules for DST transitions:
+     * spring-forward gaps shift forward by the gap duration, and fall-back overlaps resolve to the earlier offset.
      */
     public static Instant toUtcInstant(LocalDate workDate, LocalTime localTime, ZoneId zone) {
         if (workDate == null || localTime == null) {
