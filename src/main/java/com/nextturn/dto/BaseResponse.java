@@ -128,6 +128,16 @@ public class BaseResponse<T> {
                 .build();
     }
 
+    public static <T> BaseResponse<T> error(int status, String message, String errorCode, T data) {
+        return BaseResponse.<T>builder()
+                .status(status)
+                .success(false)
+                .errorCode(errorCode)
+                .message(message)
+                .data(data)
+                .build();
+    }
+
     public static <T> BaseResponse<T> error(BaseErrorCode errorCode) {
         return BaseResponse.<T>builder()
                 .status(errorCode.httpStatus().value())

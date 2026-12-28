@@ -17,6 +17,14 @@ public class AppException extends BaseException {
         super(errorCode, customMessage);
     }
 
+    public AppException(BaseErrorCode errorCode, Object data) {
+        super(errorCode, data);
+    }
+
+    public AppException(BaseErrorCode errorCode, String customMessage, Object data) {
+        super(errorCode, customMessage, data);
+    }
+
     public AppException(String message) {
         super(SystemErrorCode.INTERNAL_ERROR, message);
     }

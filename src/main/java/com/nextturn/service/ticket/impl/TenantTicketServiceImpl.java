@@ -23,6 +23,7 @@ import com.nextturn.exception.queue.QueueException;
 import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
+import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.repository.ticket.TenantProviderReassignmentAuditRepository;
@@ -39,6 +40,7 @@ import com.nextturn.service.ticket.TenantTicketService;
 import com.nextturn.service.ticket.TenantTicketSseBroadcaster;
 import com.nextturn.service.ticket.TenantTicketValidator;
 import com.nextturn.service.ticket.TenantTicketSequenceGenerator.GeneratedTicketNumber;
+import com.nextturn.util.TenantTimeUtils;
 import com.nextturn.config.AsyncConfig;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
@@ -55,9 +57,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -90,9 +96,21 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     private Executor postCommitExecutor;
 
     private TenantShiftRepository shiftRepository;
+    private TenantSettingsRepository settingsRepository;
     private TenantStaffServiceRepository staffServiceRepository;
     private TenantSpecialistDispatchService specialistDispatchService;
     private TenantProviderReassignmentAuditRepository reassignmentAuditRepository;
+    private Clock clock = Clock.systemUTC();
+
+    @Autowired(required = false)
+    public void setClock(Clock clock) {
+        this.clock = clock != null ? clock : Clock.systemUTC();
+    }
+
+    @Autowired(required = false)
+    public void setSettingsRepository(TenantSettingsRepository settingsRepository) {
+        this.settingsRepository = settingsRepository;
+    }
 
     @Autowired(required = false)
     public void setShiftRepository(TenantShiftRepository shiftRepository) {
@@ -185,7 +203,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
         }
 
         String tenantCode = resolveCurrentTenantCode();
-        LocalDate today = LocalDate.now();
+        ZoneId tenantZone = resolveTenantZoneId();
+        LocalDate today = LocalDate.now(clock.withZone(tenantZone));
 
         boolean isAppointmentFlow = (request.getAppointmentId() != null && !request.getAppointmentId().isBlank())
                 || (request.getQrToken() != null && !request.getQrToken().isBlank());
@@ -242,7 +261,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                     validator.validateWalkInEligibility(service, request.getCustomerPhone(), today);
                 }
 
-                LocalDateTime issuedAt = LocalDateTime.now();
+                LocalDateTime issuedAt = LocalDateTime.now(clock);
+                LocalTime nowTenantTime = LocalTime.now(clock.withZone(tenantZone));
 
                 boolean explicitAutoRoute = Boolean.TRUE.equals(request.getAutoRoute());
                 String explicitOverrideProviderId = (request.getOverrideProviderId() != null
@@ -271,12 +291,12 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                             service,
                             explicitOverrideProviderId,
                             today,
-                            issuedAt.toLocalTime(),
+                            nowTenantTime,
                             preValidatedAppointment != null ? preValidatedAppointment.getId() : null
                     );
                     auditMode = ProviderAssignmentMode.SPECIFIC;
                 } else {
-                    preferredProvider = resolvePreferredProvider(preValidatedAppointment, service, today);
+                    preferredProvider = resolvePreferredProvider(preValidatedAppointment, service, today, nowTenantTime);
                 }
 
                 // Atomic Lua INCR sequence generation (A-001 .. A-999 -> A-1000)
@@ -555,7 +575,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     private TenantStaff resolvePreferredProvider(
             TenantAppointment appointment,
             TenantService service,
-            LocalDate today
+            LocalDate today,
+            LocalTime nowTenantTime
     ) {
         if (appointment == null) {
             return null;
@@ -572,7 +593,7 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                     && staffServiceRepository.existsByStaffIdAndServiceId(requested.getId(), service.getId())
                     && shiftRepository != null
                     && shiftRepository.existsScheduledShiftNotEndedOnDate(
-                            requested.getId(), service.getId(), today, LocalDateTime.now().toLocalTime());
+                            requested.getId(), service.getId(), today, nowTenantTime);
             return eligible ? requested : null;
         } catch (Exception ex) {
             LogContract.warn(log, LogDomain.TICKET, "preferred_provider_resolution")
@@ -583,6 +604,15 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                     .emit();
             return null;
         }
+    }
+
+    private ZoneId resolveTenantZoneId() {
+        if (settingsRepository == null) {
+            return ZoneOffset.UTC;
+        }
+        return settingsRepository.findFirstByOrderByIdAsc()
+                .map(TenantTimeUtils::resolveTenantZoneId)
+                .orElse(ZoneOffset.UTC);
     }
 
     private String resolveTargetServiceId(

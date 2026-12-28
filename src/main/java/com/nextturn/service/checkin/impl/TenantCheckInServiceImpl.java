@@ -103,6 +103,7 @@ public class TenantCheckInServiceImpl extends BaseService implements TenantCheck
                 .overrideProviderId(request.getOverrideProviderId())
                 .autoRoute(Boolean.TRUE.equals(request.getAutoRoute()))
                 .reassignmentReason(request.getReassignmentReason())
+                .clientTimestamp(request.getClientTimestamp())
                 .build();
         return ticketService.issueTicket(ticketRequest);
     }

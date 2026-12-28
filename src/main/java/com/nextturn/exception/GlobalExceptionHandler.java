@@ -64,9 +64,12 @@ public class GlobalExceptionHandler {
             return null;
         }
         HttpStatus status = ex.getHttpStatus() != null ? ex.getHttpStatus() : HttpStatus.BAD_REQUEST;
+        BaseResponse<Object> responseBody = ex.getData() != null
+                ? BaseResponse.error(ex.getStatus(), ex.getMessage(), ex.getCode(), ex.getData())
+                : BaseResponse.error(ex.getStatus(), ex.getMessage(), ex.getCode());
         return buildJsonErrorResponse(
                 status,
-                BaseResponse.error(ex.getStatus(), ex.getMessage(), ex.getCode()),
+                responseBody,
                 request
         );
     }

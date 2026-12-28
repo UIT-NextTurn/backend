@@ -8,6 +8,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.OffsetDateTime;
+
 /**
  * Request payload for issuing an electronic queue ticket for either a confirmed appointment check-in
  * or a walk-in customer (REQ-TICKET-01, REQ-CHECK-IN-01, REQ-CHECK-IN-02).
@@ -52,4 +54,7 @@ public class IssueTicketRequest {
 
     @Schema(description = "Optional staff actor identifier recorded in reassignment audit logs")
     private String actorId;
+
+    @Schema(description = "Optional client-submitted ISO-8601 timestamp with explicit timezone offset (e.g. 2026-12-28T16:48:00+07:00 or 2026-12-28T09:48:00Z)", example = "2026-12-28T16:48:00+07:00")
+    private OffsetDateTime clientTimestamp;
 }

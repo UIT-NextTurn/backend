@@ -2,25 +2,32 @@ package com.nextturn.service.calendar.impl;
 
 import com.nextturn.dto.calendar.TimeSlotResponse;
 import com.nextturn.entity.TenantService;
+import com.nextturn.entity.TenantSettings;
 import com.nextturn.entity.TenantShift;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.TimeSlotStatus;
+import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.calendar.TenantTimeSlotGeneratorService;
 import com.nextturn.service.tenant.TenantCacheService;
+import com.nextturn.util.TenantTimeUtils;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -39,6 +46,12 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
     private final TenantTimeSlotRepository timeSlotRepository;
     private final TenantShiftRepository shiftRepository;
     private final TenantCacheService tenantCacheService;
+    private TenantSettingsRepository settingsRepository;
+
+    @Autowired(required = false)
+    public void setSettingsRepository(TenantSettingsRepository settingsRepository) {
+        this.settingsRepository = settingsRepository;
+    }
 
     public TenantTimeSlotGeneratorServiceImpl(
             TenantTimeSlotRepository timeSlotRepository,
@@ -80,11 +93,14 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             return List.of();
         }
 
+        ZoneId tenantZone = resolveTenantZoneId();
         List<TenantTimeSlot> slotsToSave = new ArrayList<>();
 
         for (TimeWindow window : windows) {
             LocalTime slotStart = window.start();
             LocalTime slotEnd = window.end();
+            Instant slotStartAt = TenantTimeUtils.toUtcInstant(workDate, slotStart, tenantZone);
+            Instant slotEndAt = TenantTimeUtils.toUtcInstant(workDate, slotEnd, tenantZone);
 
             // Step 2: Aggregate capacity: capacity_per_slot = COUNT(active_staffs covering this slot)
             int capacity = shiftRepository.countActiveStaffCoveringSlot(service.getId(), workDate, slotStart, slotEnd);
@@ -97,6 +113,12 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             if (existingOpt.isPresent()) {
                 slot = existingOpt.get();
                 slot.setCapacityPerSlot(safeCapacity);
+                if (slot.getSlotStartAt() == null) {
+                    slot.setSlotStartAt(slotStartAt);
+                }
+                if (slot.getSlotEndAt() == null) {
+                    slot.setSlotEndAt(slotEndAt);
+                }
                 int bookedCount = slot.getBookedCount() != null ? slot.getBookedCount() : 0;
                 if (bookedCount >= safeCapacity) {
                     slot.setStatus(TimeSlotStatus.BOOKED);
@@ -110,6 +132,8 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
                         .workDate(workDate)
                         .slotStart(slotStart)
                         .slotEnd(slotEnd)
+                        .slotStartAt(slotStartAt)
+                        .slotEndAt(slotEndAt)
                         .capacityPerSlot(safeCapacity)
                         .bookedCount(0)
                         .status(TimeSlotStatus.AVAILABLE)
@@ -298,6 +322,15 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             }
         }
         return windows;
+    }
+
+    private ZoneId resolveTenantZoneId() {
+        if (settingsRepository == null) {
+            return ZoneOffset.UTC;
+        }
+        return settingsRepository.findFirstByOrderByIdAsc()
+                .map(TenantTimeUtils::resolveTenantZoneId)
+                .orElse(ZoneOffset.UTC);
     }
 
     private record TimeWindow(LocalTime start, LocalTime end) {}

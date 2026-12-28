@@ -4,6 +4,8 @@ import com.nextturn.dto.BaseResponse;
 import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.exception.tenant.TenantErrorCode;
 import com.nextturn.exception.tenant.TenantException;
+import com.nextturn.exception.ticket.TicketErrorCode;
+import com.nextturn.exception.ticket.TicketException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -12,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.transaction.CannotCreateTransactionException;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -83,5 +87,33 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().getErrorCode()).isEqualTo(TenantErrorCode.TENANT_NOT_FOUND.code());
+    }
+
+    @Test
+    @DisplayName("Should include structured UTC timestamp data for TICKET_012 and TICKET_013 in BaseResponse")
+    void shouldIncludeStructuredDataForCheckInWindowExceptions() {
+        Map<String, Object> windowData = Map.of(
+                "currentDateTime", "2026-12-28T09:30:00Z",
+                "earliestCheckInAt", "2026-12-28T09:45:00Z",
+                "latestCheckInAt", "2026-12-28T10:10:00Z",
+                "slotStartAt", "2026-12-28T10:00:00Z"
+        );
+        TicketException ex = new TicketException(
+                TicketErrorCode.CHECKIN_TOO_EARLY,
+                "Bạn đến quá sớm",
+                windowData
+        );
+
+        ResponseEntity<BaseResponse<Object>> response = handler.handleBaseException(
+                ex,
+                new MockHttpServletRequest(),
+                new MockHttpServletResponse()
+        );
+
+        assertThat(response).isNotNull();
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getErrorCode()).isEqualTo("TICKET_012");
+        assertThat(response.getBody().getData()).isEqualTo(windowData);
     }
 }

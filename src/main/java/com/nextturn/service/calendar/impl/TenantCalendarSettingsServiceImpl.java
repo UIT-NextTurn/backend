@@ -4,10 +4,13 @@ import com.nextturn.dto.calendar.CalendarSettingsRequest;
 import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.entity.TenantSettings;
 import com.nextturn.enums.SpecialistSelectionMode;
+import com.nextturn.exception.AppException;
+import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.tenant.TenantCacheService;
+import com.nextturn.util.TenantTimeUtils;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -16,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
@@ -49,9 +53,12 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
         // 1. Try cache first
         CalendarSettingsResponse cached = tenantCacheService.getCachedTenantCalendarSettings(tenantCode);
         if (cached != null) {
-            // Normalize values cached before specialist selection existed.
+            // Normalize values cached before specialist selection or timezone existed.
             if (cached.getSpecialistSelectionMode() == null) {
                 cached.setSpecialistSelectionMode(SpecialistSelectionMode.NONE);
+            }
+            if (cached.getTimeZone() == null || cached.getTimeZone().isBlank()) {
+                cached.setTimeZone(TenantTimeUtils.DEFAULT_TIME_ZONE);
             }
             return cached;
         }
@@ -64,7 +71,8 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
                             .minLeadTimeHours(2)
                             .maxAdvanceBookingDays(30)
                             .cancellationDeadlineHours(12)
-                            .updatedAt(LocalDateTime.now())
+                            .timeZone(TenantTimeUtils.DEFAULT_TIME_ZONE)
+                            .updatedAt(LocalDateTime.now(Clock.systemUTC()))
                             .build();
                     return settingsRepository.save(defaultSettings);
                 }));
@@ -91,7 +99,16 @@ public class TenantCalendarSettingsServiceImpl extends BaseService implements Te
             settings.setMaxAdvanceBookingDays(request.getMaxAdvanceBookingDays());
             settings.setCancellationDeadlineHours(request.getCancellationDeadlineHours());
             settings.setSpecialistSelectionMode(SpecialistSelectionMode.from(request.getSpecialistSelectionMode()));
-            settings.setUpdatedAt(LocalDateTime.now());
+            if (request.getTimeZone() != null && !request.getTimeZone().isBlank()) {
+                try {
+                    settings.setTimeZone(TenantTimeUtils.validateAndNormalizeTimeZone(request.getTimeZone()));
+                } catch (IllegalArgumentException ex) {
+                    throw new AppException(SystemErrorCode.INVALID_PARAMETER, ex.getMessage());
+                }
+            } else if (settings.getTimeZone() == null || settings.getTimeZone().isBlank()) {
+                settings.setTimeZone(TenantTimeUtils.DEFAULT_TIME_ZONE);
+            }
+            settings.setUpdatedAt(LocalDateTime.now(Clock.systemUTC()));
 
             TenantSettings saved = settingsRepository.save(settings);
             settingsRepository.flush();

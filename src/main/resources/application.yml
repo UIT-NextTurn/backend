@@ -44,7 +44,7 @@ spring:
   # -------------------------------------------------------------------
   jackson:
     date-format: "yyyy-MM-dd HH:mm:ss"
-    time-zone: ${APP_TIMEZONE:Asia/Ho_Chi_Minh}
+    time-zone: ${APP_TIMEZONE:UTC}
 
   # -------------------------------------------------------------------
   # Flyway Database Migration Configuration

@@ -40,5 +40,8 @@ public class CalendarSettingsRequest {
     )
     @Schema(description = "Whether customers may pick a preferred specialist (default NONE)", example = "OPTIONAL", allowableValues = {"NONE", "OPTIONAL"})
     private String specialistSelectionMode;
+
+    @Schema(description = "Optional IANA timezone identifier for the tenant facility (e.g. Asia/Ho_Chi_Minh, UTC, America/New_York)", example = "Asia/Ho_Chi_Minh")
+    private String timeZone;
 }
 

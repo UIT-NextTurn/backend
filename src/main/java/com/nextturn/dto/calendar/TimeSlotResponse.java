@@ -9,6 +9,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 
@@ -43,6 +44,12 @@ public class TimeSlotResponse {
     @Schema(description = "Slot end time", example = "08:30:00")
     private LocalTime slotEnd;
 
+    @Schema(description = "Slot start instant in UTC (ISO-8601)", example = "2026-11-05T01:00:00Z")
+    private Instant slotStartAt;
+
+    @Schema(description = "Slot end instant in UTC (ISO-8601)", example = "2026-11-05T01:30:00Z")
+    private Instant slotEndAt;
+
     @Schema(description = "Maximum capacity of concurrent customers handled in this slot", example = "2")
     private Integer capacityPerSlot;
 
@@ -70,6 +77,8 @@ public class TimeSlotResponse {
                 .workDate(slot.getWorkDate())
                 .slotStart(slot.getSlotStart())
                 .slotEnd(slot.getSlotEnd())
+                .slotStartAt(slot.getSlotStartAt())
+                .slotEndAt(slot.getSlotEndAt())
                 .capacityPerSlot(capacity)
                 .bookedCount(booked)
                 .availableCount(available)

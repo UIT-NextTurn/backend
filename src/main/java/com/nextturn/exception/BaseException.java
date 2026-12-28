@@ -11,17 +11,25 @@ public class BaseException extends RuntimeException {
 
     private final String code;
     private final HttpStatus httpStatus;
+    private final Object data;
 
     public BaseException(BaseErrorCode errorCode) {
-        super(errorCode.message());
-        this.code = errorCode.code();
-        this.httpStatus = errorCode.httpStatus();
+        this(errorCode, errorCode.message(), null);
     }
 
     public BaseException(BaseErrorCode errorCode, String customMessage) {
+        this(errorCode, customMessage, null);
+    }
+
+    public BaseException(BaseErrorCode errorCode, Object data) {
+        this(errorCode, errorCode.message(), data);
+    }
+
+    public BaseException(BaseErrorCode errorCode, String customMessage, Object data) {
         super(customMessage);
         this.code = errorCode.code();
         this.httpStatus = errorCode.httpStatus();
+        this.data = data;
     }
 
     public int getStatus() {
