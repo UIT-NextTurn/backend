@@ -9,6 +9,7 @@ import com.nextturn.service.BaseService;
 import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.calendar.TenantTimeSlotQueryService;
 import com.nextturn.service.tenant.TenantCacheService;
+import com.nextturn.util.TenantTimeUtils;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -19,8 +20,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -36,6 +40,12 @@ public class TenantTimeSlotQueryServiceImpl extends BaseService implements Tenan
     private final TenantTimeSlotRepository timeSlotRepository;
     private final TenantCacheService tenantCacheService;
     private final TenantCalendarSettingsService calendarSettingsService;
+    private Clock clock = Clock.systemUTC();
+
+    @Autowired(required = false)
+    public void setClock(Clock clock) {
+        this.clock = clock != null ? clock : Clock.systemUTC();
+    }
 
     @Autowired
     public TenantTimeSlotQueryServiceImpl(
@@ -106,16 +116,21 @@ public class TenantTimeSlotQueryServiceImpl extends BaseService implements Tenan
 
         int minLeadHours = settings.getMinLeadTimeHours() != null ? settings.getMinLeadTimeHours() : 2;
         int maxAdvanceDays = settings.getMaxAdvanceBookingDays() != null ? settings.getMaxAdvanceBookingDays() : 30;
+        ZoneId tenantZone = TenantTimeUtils.resolveZoneId(settings.getTimeZone());
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock.withZone(tenantZone));
         if (workDate.isBefore(today) || workDate.isAfter(today.plusDays(maxAdvanceDays))) {
             return List.of();
         }
 
-        LocalDateTime earliestAllowedStart = LocalDateTime.now().plusHours(minLeadHours);
+        Instant earliestAllowedStart = Instant.now(clock).plus(minLeadHours, ChronoUnit.HOURS);
         return slots.stream()
-                .filter(slot -> slot.getSlotStart() == null
-                        || !LocalDateTime.of(workDate, slot.getSlotStart()).isBefore(earliestAllowedStart))
+                .filter(slot -> {
+                    Instant slotStartAt = slot.getSlotStartAt() != null
+                            ? slot.getSlotStartAt()
+                            : TenantTimeUtils.toUtcInstant(workDate, slot.getSlotStart(), tenantZone);
+                    return slotStartAt == null || !slotStartAt.isBefore(earliestAllowedStart);
+                })
                 .collect(Collectors.toList());
     }
 

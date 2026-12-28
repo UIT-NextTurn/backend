@@ -160,6 +160,23 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
         this.feedbackService = feedbackService;
     }
 
+    public TenantQueueCallingServiceImpl(
+            TenantQueueTicketRepository ticketRepository,
+            TenantServiceRepository serviceRepository,
+            TenantStaffRepository staffRepository,
+            TenantAppointmentRepository appointmentRepository,
+            TenantTicketStateMachine stateMachine,
+            TenantSpecialistDispatchService specialistDispatchService,
+            TenantTicketQueryService ticketQueryService,
+            TenantTicketSseBroadcaster ticketSseBroadcaster,
+            TenantLobbySseBroadcaster lobbySseBroadcaster,
+            TransactionTemplate transactionTemplate
+    ) {
+        this(ticketRepository, serviceRepository, staffRepository, appointmentRepository, stateMachine,
+                specialistDispatchService, ticketQueryService, ticketSseBroadcaster, lobbySseBroadcaster,
+                transactionTemplate, Clock.systemUTC());
+    }
+
     @Autowired
     public TenantQueueCallingServiceImpl(
             TenantQueueTicketRepository ticketRepository,
@@ -171,25 +188,8 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             TenantTicketQueryService ticketQueryService,
             @Autowired(required = false) TenantTicketSseBroadcaster ticketSseBroadcaster,
             @Autowired(required = false) TenantLobbySseBroadcaster lobbySseBroadcaster,
-            @Autowired(required = false) TransactionTemplate transactionTemplate
-    ) {
-        this(ticketRepository, serviceRepository, staffRepository, appointmentRepository, stateMachine,
-                specialistDispatchService, ticketQueryService, ticketSseBroadcaster, lobbySseBroadcaster,
-                transactionTemplate, Clock.systemDefaultZone());
-    }
-
-    public TenantQueueCallingServiceImpl(
-            TenantQueueTicketRepository ticketRepository,
-            TenantServiceRepository serviceRepository,
-            TenantStaffRepository staffRepository,
-            TenantAppointmentRepository appointmentRepository,
-            TenantTicketStateMachine stateMachine,
-            TenantSpecialistDispatchService specialistDispatchService,
-            TenantTicketQueryService ticketQueryService,
-            TenantTicketSseBroadcaster ticketSseBroadcaster,
-            TenantLobbySseBroadcaster lobbySseBroadcaster,
-            TransactionTemplate transactionTemplate,
-            Clock clock
+            @Autowired(required = false) TransactionTemplate transactionTemplate,
+            @Autowired(required = false) Clock clock
     ) {
         super(transactionTemplate);
         this.ticketRepository = ticketRepository;
@@ -201,7 +201,7 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
         this.ticketQueryService = ticketQueryService;
         this.ticketSseBroadcaster = ticketSseBroadcaster;
         this.lobbySseBroadcaster = lobbySseBroadcaster;
-        this.clock = clock != null ? clock : Clock.systemDefaultZone();
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     @Override

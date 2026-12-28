@@ -2,10 +2,15 @@ package com.nextturn.service.calendar;
 
 import com.nextturn.dto.calendar.CalendarSettingsRequest;
 import com.nextturn.dto.calendar.CalendarSettingsResponse;
+import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantSettings;
+import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.SpecialistSelectionMode;
+import com.nextturn.exception.AppException;
+import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.repository.calendar.TenantSettingsRepository;
+import com.nextturn.repository.calendar.TenantTimeSlotRepository;
 import com.nextturn.service.calendar.impl.TenantCalendarSettingsServiceImpl;
 import com.nextturn.service.tenant.TenantCacheService;
 import org.junit.jupiter.api.AfterEach;
@@ -17,12 +22,20 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -194,6 +207,68 @@ class TenantCalendarSettingsServiceTest {
         CalendarSettingsResponse result = settingsService.getSettings();
 
         assertThat(result.getSpecialistSelectionMode()).isEqualTo(SpecialistSelectionMode.NONE);
+    }
+
+    @Test
+    @DisplayName("updateSettings: rejects invalid IANA timeZone with INVALID_PARAMETER")
+    void updateSettings_RejectsInvalidTimeZone() {
+        CalendarSettingsRequest request = CalendarSettingsRequest.builder()
+                .minLeadTimeHours(2)
+                .maxAdvanceBookingDays(30)
+                .cancellationDeadlineHours(12)
+                .timeZone("Not/A_Real_Zone")
+                .build();
+
+        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(existingSettings));
+
+        assertThatThrownBy(() -> settingsService.updateSettings(request))
+                .isInstanceOf(AppException.class)
+                .extracting(ex -> ((AppException) ex).getCode())
+                .isEqualTo(SystemErrorCode.INVALID_PARAMETER.code());
+
+        verify(settingsRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("updateSettings: persists valid IANA timeZone and recomputes upcoming slot UTC instants")
+    void updateSettings_PersistsValidTimeZoneAndRecomputesUpcomingSlots() {
+        TenantTimeSlotRepository slotRepository = mock(TenantTimeSlotRepository.class);
+        settingsService.setTimeSlotRepository(slotRepository);
+        settingsService.setClock(Clock.fixed(Instant.parse("2026-12-28T03:00:00Z"), ZoneOffset.UTC));
+
+        existingSettings.setTimeZone("UTC");
+        TenantService service = TenantService.builder().id("svc-1").build();
+        TenantTimeSlot slot = TenantTimeSlot.builder()
+                .id("slot-1700")
+                .service(service)
+                .workDate(LocalDate.of(2026, 12, 28))
+                .slotStart(LocalTime.of(17, 0))
+                .slotEnd(LocalTime.of(17, 15))
+                .slotStartAt(Instant.parse("2026-12-28T17:00:00Z"))
+                .slotEndAt(Instant.parse("2026-12-28T17:15:00Z"))
+                .build();
+
+        CalendarSettingsRequest request = CalendarSettingsRequest.builder()
+                .minLeadTimeHours(2)
+                .maxAdvanceBookingDays(30)
+                .cancellationDeadlineHours(12)
+                .timeZone("Asia/Ho_Chi_Minh")
+                .build();
+
+        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(existingSettings));
+        when(settingsRepository.save(any(TenantSettings.class))).thenAnswer(i -> i.getArgument(0));
+        when(slotRepository.findByWorkDateGreaterThanEqual(LocalDate.of(2026, 12, 27)))
+                .thenReturn(List.of(slot));
+
+        CalendarSettingsResponse result = settingsService.updateSettings(request);
+
+        assertThat(result.getTimeZone()).isEqualTo("Asia/Ho_Chi_Minh");
+        assertThat(existingSettings.getTimeZone()).isEqualTo("Asia/Ho_Chi_Minh");
+        // 17:00 ICT (+07:00) == 10:00Z
+        assertThat(slot.getSlotStartAt()).isEqualTo(Instant.parse("2026-12-28T10:00:00Z"));
+        assertThat(slot.getSlotEndAt()).isEqualTo(Instant.parse("2026-12-28T10:15:00Z"));
+        verify(slotRepository).saveAll(List.of(slot));
+        verify(tenantCacheService).evictTenantSlots(TENANT_CODE, "svc-1", LocalDate.of(2026, 12, 28));
     }
 }
 

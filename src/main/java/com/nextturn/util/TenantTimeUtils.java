@@ -1,12 +1,13 @@
 package com.nextturn.util;
 
+import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.entity.TenantSettings;
 import com.nextturn.entity.TenantTimeSlot;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -21,6 +22,18 @@ public final class TenantTimeUtils {
     public static final String DEFAULT_TIME_ZONE = "UTC";
 
     private TenantTimeUtils() {
+    }
+
+    /**
+     * Resolves the current tenant's {@link ZoneId} from the cached {@link TenantCalendarSettingsService},
+     * falling back to UTC when the service or {@code timeZone} are absent or invalid.
+     */
+    public static ZoneId resolveTenantZoneId(TenantCalendarSettingsService calendarSettingsService) {
+        if (calendarSettingsService == null) {
+            return ZoneOffset.UTC;
+        }
+        CalendarSettingsResponse settings = calendarSettingsService.getSettings();
+        return resolveZoneId(settings != null ? settings.getTimeZone() : null);
     }
 
     /**
@@ -103,12 +116,5 @@ public final class TenantTimeUtils {
         }
         ZoneId effectiveZone = zone != null ? zone : ZoneOffset.UTC;
         return ZonedDateTime.of(workDate, localTime, effectiveZone).toInstant();
-    }
-
-    /**
-     * Normalizes an offset-aware client {@link OffsetDateTime} to a UTC {@link Instant}.
-     */
-    public static Instant normalizeClientTimestamp(OffsetDateTime clientTimestamp) {
-        return clientTimestamp != null ? clientTimestamp.toInstant() : null;
     }
 }

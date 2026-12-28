@@ -1,14 +1,11 @@
 package com.nextturn.service.ticket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.nextturn.dto.checkin.AppointmentCheckInRequest;
+import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.dto.ticket.IssueTicketRequest;
 import com.nextturn.dto.ticket.TicketResponse;
 import com.nextturn.entity.TenantAppointment;
 import com.nextturn.entity.TenantQueueTicket;
 import com.nextturn.entity.TenantService;
-import com.nextturn.entity.TenantSettings;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
 import com.nextturn.enums.ServiceStatus;
@@ -16,10 +13,10 @@ import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
-import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.service.TenantServiceRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.repository.ticket.TenantTicketAuditLogRepository;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.ticket.impl.TenantTicketServiceImpl;
 import com.nextturn.service.ticket.impl.TenantTicketValidatorImpl;
 import com.nextturn.util.TenantTimeUtils;
@@ -36,7 +33,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Map;
@@ -46,7 +42,6 @@ import java.util.TimeZone;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -64,7 +59,7 @@ class TenantTicketValidatorUtcTest {
     private TenantQueueTicketRepository ticketRepository;
 
     @Mock
-    private TenantSettingsRepository settingsRepository;
+    private TenantCalendarSettingsService calendarSettingsService;
 
     private TenantService sampleService() {
         return TenantService.builder()
@@ -89,9 +84,9 @@ class TenantTicketValidatorUtcTest {
             Instant nowUtc = Instant.parse("2026-12-28T09:48:00Z");
             Clock utcClock = Clock.fixed(nowUtc, ZoneOffset.UTC);
 
-            when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                    TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-            ));
+            when(calendarSettingsService.getSettings()).thenReturn(
+                    CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+            );
 
             TenantService service = sampleService();
             TenantTimeSlot legacyNaiveSlot = TenantTimeSlot.builder()
@@ -120,13 +115,12 @@ class TenantTicketValidatorUtcTest {
                     null,
                     null,
                     null,
-                    settingsRepository,
+                    calendarSettingsService,
                     utcClock
             );
 
             IssueTicketRequest request = IssueTicketRequest.builder()
                     .qrToken("QR-1700")
-                    .clientTimestamp(OffsetDateTime.parse("2026-12-28T16:48:00+07:00"))
                     .build();
 
             TenantAppointment validated = validator.validateAppointmentForCheckIn(request, LocalDate.of(2026, 12, 28));
@@ -197,9 +191,9 @@ class TenantTicketValidatorUtcTest {
         Instant nowUtc = Instant.parse("2026-12-28T09:30:00Z");
         Clock utcClock = Clock.fixed(nowUtc, ZoneOffset.UTC);
 
-        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-        ));
+        when(calendarSettingsService.getSettings()).thenReturn(
+                CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+        );
 
         TenantService service = sampleService();
         TenantTimeSlot slot = TenantTimeSlot.builder()
@@ -222,7 +216,7 @@ class TenantTicketValidatorUtcTest {
 
         TenantTicketValidatorImpl validator = new TenantTicketValidatorImpl(
                 serviceRepository, appointmentRepository, ticketRepository,
-                null, null, null, settingsRepository, utcClock
+                null, null, null, calendarSettingsService, utcClock
         );
 
         assertThatThrownBy(() -> validator.validateAppointmentForCheckIn(
@@ -252,9 +246,9 @@ class TenantTicketValidatorUtcTest {
         Instant nowUtc = Instant.parse("2026-12-28T10:15:00Z");
         Clock utcClock = Clock.fixed(nowUtc, ZoneOffset.UTC);
 
-        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-        ));
+        when(calendarSettingsService.getSettings()).thenReturn(
+                CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+        );
 
         TenantService service = sampleService();
         TenantTimeSlot slot = TenantTimeSlot.builder()
@@ -277,7 +271,7 @@ class TenantTicketValidatorUtcTest {
 
         TenantTicketValidatorImpl validator = new TenantTicketValidatorImpl(
                 serviceRepository, appointmentRepository, ticketRepository,
-                null, null, null, settingsRepository, utcClock
+                null, null, null, calendarSettingsService, utcClock
         );
 
         assertThatThrownBy(() -> validator.validateAppointmentForCheckIn(
@@ -304,103 +298,64 @@ class TenantTicketValidatorUtcTest {
     }
 
     @Test
-    @DisplayName("Offset-aware clientTimestamp normalizes +07:00, -02:00, and Z to UTC+0 and rejects offset-naive input")
-    void clientTimestamp_ParsesOffsetAwareAndRejectsNaive() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
-        mapper.registerModule(new JavaTimeModule());
+    @DisplayName("Late check-in across midnight (23:55 slot scanned at 00:06 next day) marks NO_SHOW and throws TICKET_013")
+    void lateCheckInAcrossMidnight_MarksNoShowAndThrowsTicket013() {
+        // Clinic in Asia/Ho_Chi_Minh (+07:00):
+        // Slot is 2026-12-28 23:55+07:00 == 2026-12-28T16:55:00Z
+        // Window is [16:40:00Z (23:40 ICT), 17:05:00Z (00:05 ICT Dec 29)]
+        // Customer scans at 2026-12-29 00:06+07:00 == 2026-12-28T17:06:00Z (1 min past latestAllowed)
+        Clock utcClock = Clock.fixed(Instant.parse("2026-12-28T17:06:00Z"), ZoneOffset.UTC);
 
-        AppointmentCheckInRequest plus7 = mapper.readValue(
-                "{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T16:48:00+07:00\"}",
-                AppointmentCheckInRequest.class
+        when(calendarSettingsService.getSettings()).thenReturn(
+                CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
         );
-        AppointmentCheckInRequest minus2 = mapper.readValue(
-                "{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T07:48:00-02:00\"}",
-                AppointmentCheckInRequest.class
-        );
-        AppointmentCheckInRequest zulu = mapper.readValue(
-                "{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T09:48:00Z\"}",
-                AppointmentCheckInRequest.class
-        );
-
-        Instant expectedUtc = Instant.parse("2026-12-28T09:48:00Z");
-        assertThat(TenantTimeUtils.normalizeClientTimestamp(plus7.getClientTimestamp())).isEqualTo(expectedUtc);
-        assertThat(TenantTimeUtils.normalizeClientTimestamp(minus2.getClientTimestamp())).isEqualTo(expectedUtc);
-        assertThat(TenantTimeUtils.normalizeClientTimestamp(zulu.getClientTimestamp())).isEqualTo(expectedUtc);
-
-        assertThatThrownBy(() -> mapper.readValue(
-                "{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T16:48:00\"}",
-                AppointmentCheckInRequest.class
-        )).isInstanceOf(Exception.class);
-    }
-
-    @Test
-    @DisplayName("Check-in now is strictly server-authoritative: spoofed clientTimestamp cannot bypass TICKET_012 or TICKET_013")
-    void spoofedClientTimestamp_CannotBypassCheckInWindow() {
-        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-        ));
 
         TenantService service = sampleService();
-        // Slot is 17:00+07:00 == 10:00:00Z -> valid window [09:45:00Z, 10:10:00Z]
-        TenantTimeSlot slot = TenantTimeSlot.builder()
-                .id("slot-spoof")
+        TenantTimeSlot lateNightSlot = TenantTimeSlot.builder()
+                .id("slot-2355")
                 .service(service)
                 .workDate(LocalDate.of(2026, 12, 28))
-                .slotStart(LocalTime.of(17, 0))
-                .slotEnd(LocalTime.of(17, 15))
-                .slotStartAt(Instant.parse("2026-12-28T10:00:00Z"))
-                .slotEndAt(Instant.parse("2026-12-28T10:15:00Z"))
+                .slotStart(LocalTime.of(23, 55))
+                .slotEnd(LocalTime.of(23, 59))
+                .slotStartAt(Instant.parse("2026-12-28T16:55:00Z"))
+                .slotEndAt(Instant.parse("2026-12-28T16:59:00Z"))
                 .build();
 
-        TenantAppointment earlyAppt = TenantAppointment.builder()
-                .id("apt-spoof-early")
-                .qrToken("QR-SPOOF-EARLY")
+        TenantAppointment appointment = TenantAppointment.builder()
+                .id("apt-2355")
+                .qrToken("QR-2355")
                 .service(service)
-                .slot(slot)
+                .slot(lateNightSlot)
                 .status(AppointmentStatus.CONFIRMED)
                 .build();
-        when(appointmentRepository.findByQrToken("QR-SPOOF-EARLY")).thenReturn(Optional.of(earlyAppt));
+        when(appointmentRepository.findByQrToken("QR-2355")).thenReturn(Optional.of(appointment));
 
-        // Server clock is 09:30:00Z (16:30+07:00, too early), client spoofs 16:55+07:00 (inside window)
-        TenantTicketValidatorImpl earlyValidator = new TenantTicketValidatorImpl(
+        TenantTicketValidatorImpl validator = new TenantTicketValidatorImpl(
                 serviceRepository, appointmentRepository, ticketRepository,
-                null, null, null, settingsRepository,
-                Clock.fixed(Instant.parse("2026-12-28T09:30:00Z"), ZoneOffset.UTC)
+                null, null, null, calendarSettingsService, utcClock
         );
-        IssueTicketRequest spoofedEarlyReq = IssueTicketRequest.builder()
-                .qrToken("QR-SPOOF-EARLY")
-                .clientTimestamp(OffsetDateTime.parse("2026-12-28T16:55:00+07:00"))
-                .build();
 
-        assertThatThrownBy(() -> earlyValidator.validateAppointmentForCheckIn(spoofedEarlyReq, LocalDate.of(2026, 12, 28)))
+        assertThatThrownBy(() -> validator.validateAppointmentForCheckIn(
+                IssueTicketRequest.builder().qrToken("QR-2355").build(),
+                LocalDate.of(2026, 12, 29)
+        ))
                 .isInstanceOf(TicketException.class)
-                .extracting(ex -> ((TicketException) ex).getCode())
-                .isEqualTo(TicketErrorCode.CHECKIN_TOO_EARLY.code());
+                .satisfies(ex -> {
+                    TicketException ticketEx = (TicketException) ex;
+                    assertThat(ticketEx.getCode()).isEqualTo(TicketErrorCode.CHECKIN_TOO_LATE.code());
+                    assertThat(ticketEx.getData()).isInstanceOf(Map.class);
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> data = (Map<String, Object>) ticketEx.getData();
+                    assertThat(data)
+                            .containsEntry("currentDateTime", "2026-12-28T17:06:00Z")
+                            .containsEntry("earliestCheckInAt", "2026-12-28T16:40:00Z")
+                            .containsEntry("latestCheckInAt", "2026-12-28T17:05:00Z")
+                            .containsEntry("slotStartAt", "2026-12-28T16:55:00Z")
+                            .containsEntry("serviceId", "svc-001");
+                });
 
-        TenantAppointment lateAppt = TenantAppointment.builder()
-                .id("apt-spoof-late")
-                .qrToken("QR-SPOOF-LATE")
-                .service(service)
-                .slot(slot)
-                .status(AppointmentStatus.CONFIRMED)
-                .build();
-        when(appointmentRepository.findByQrToken("QR-SPOOF-LATE")).thenReturn(Optional.of(lateAppt));
-
-        // Server clock is 10:15:00Z (17:15+07:00, too late), client spoofs 16:55+07:00 (inside window)
-        TenantTicketValidatorImpl lateValidator = new TenantTicketValidatorImpl(
-                serviceRepository, appointmentRepository, ticketRepository,
-                null, null, null, settingsRepository,
-                Clock.fixed(Instant.parse("2026-12-28T10:15:00Z"), ZoneOffset.UTC)
-        );
-        IssueTicketRequest spoofedLateReq = IssueTicketRequest.builder()
-                .qrToken("QR-SPOOF-LATE")
-                .clientTimestamp(OffsetDateTime.parse("2026-12-28T16:55:00+07:00"))
-                .build();
-
-        assertThatThrownBy(() -> lateValidator.validateAppointmentForCheckIn(spoofedLateReq, LocalDate.of(2026, 12, 28)))
-                .isInstanceOf(TicketException.class)
-                .extracting(ex -> ((TicketException) ex).getCode())
-                .isEqualTo(TicketErrorCode.CHECKIN_TOO_LATE.code());
+        assertThat(appointment.getStatus()).isEqualTo(AppointmentStatus.NO_SHOW);
+        verify(appointmentRepository).save(appointment);
     }
 
     @ParameterizedTest
@@ -415,9 +370,9 @@ class TenantTicketValidatorUtcTest {
             Instant nowUtc = Instant.parse("2026-12-27T17:30:00Z");
             Clock utcClock = Clock.fixed(nowUtc, ZoneOffset.UTC);
 
-            when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                    TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-            ));
+            when(calendarSettingsService.getSettings()).thenReturn(
+                    CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+            );
 
             TenantService service = sampleService();
             TenantTimeSlot midnightSlot = TenantTimeSlot.builder()
@@ -446,7 +401,7 @@ class TenantTicketValidatorUtcTest {
                     null,
                     null,
                     null,
-                    settingsRepository,
+                    calendarSettingsService,
                     utcClock
             );
 
@@ -473,9 +428,9 @@ class TenantTicketValidatorUtcTest {
         TenantTicketValidator mockValidator = mock(TenantTicketValidator.class);
         TenantTicketQueryService queryService = mock(TenantTicketQueryService.class);
 
-        when(settingsRepository.findFirstByOrderByIdAsc()).thenReturn(Optional.of(
-                TenantSettings.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
-        ));
+        when(calendarSettingsService.getSettings()).thenReturn(
+                CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+        );
 
         TenantService service = sampleService();
         TenantTimeSlot midnightSlot = TenantTimeSlot.builder()
@@ -523,7 +478,7 @@ class TenantTicketValidatorUtcTest {
                 null
         );
         ticketService.setClock(utcClock);
-        ticketService.setSettingsRepository(settingsRepository);
+        ticketService.setCalendarSettingsService(calendarSettingsService);
 
         TenantContextHolder.setTenantCode("clinic-a");
         try {

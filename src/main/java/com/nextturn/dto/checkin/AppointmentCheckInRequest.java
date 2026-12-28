@@ -7,8 +7,6 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.OffsetDateTime;
-
 /**
  * Request payload for pre-booked appointment QR check-in (REQ-CHECK-IN-01).
  */
@@ -38,7 +36,4 @@ public class AppointmentCheckInRequest {
     @Size(max = 500, message = "Lý do chuyển chuyên viên không được vượt quá 500 ký tự")
     @Schema(description = "Optional operational reason when reassigning Service Point during check-in")
     private String reassignmentReason;
-
-    @Schema(description = "Optional client-submitted ISO-8601 timestamp with explicit timezone offset (e.g. 2026-12-28T16:48:00+07:00 or 2026-12-28T09:48:00Z)", example = "2026-12-28T16:48:00+07:00")
-    private OffsetDateTime clientTimestamp;
 }

@@ -2,14 +2,13 @@ package com.nextturn.service.calendar.impl;
 
 import com.nextturn.dto.calendar.TimeSlotResponse;
 import com.nextturn.entity.TenantService;
-import com.nextturn.entity.TenantSettings;
 import com.nextturn.entity.TenantShift;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.TimeSlotStatus;
-import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
 import com.nextturn.service.BaseService;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.calendar.TenantTimeSlotGeneratorService;
 import com.nextturn.service.tenant.TenantCacheService;
 import com.nextturn.util.TenantTimeUtils;
@@ -27,7 +26,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -46,11 +44,11 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
     private final TenantTimeSlotRepository timeSlotRepository;
     private final TenantShiftRepository shiftRepository;
     private final TenantCacheService tenantCacheService;
-    private TenantSettingsRepository settingsRepository;
+    private TenantCalendarSettingsService calendarSettingsService;
 
     @Autowired(required = false)
-    public void setSettingsRepository(TenantSettingsRepository settingsRepository) {
-        this.settingsRepository = settingsRepository;
+    public void setCalendarSettingsService(TenantCalendarSettingsService calendarSettingsService) {
+        this.calendarSettingsService = calendarSettingsService;
     }
 
     public TenantTimeSlotGeneratorServiceImpl(
@@ -93,7 +91,7 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             return List.of();
         }
 
-        ZoneId tenantZone = resolveTenantZoneId();
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
         List<TenantTimeSlot> slotsToSave = new ArrayList<>();
 
         for (TimeWindow window : windows) {
@@ -113,12 +111,8 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             if (existingOpt.isPresent()) {
                 slot = existingOpt.get();
                 slot.setCapacityPerSlot(safeCapacity);
-                if (slot.getSlotStartAt() == null) {
-                    slot.setSlotStartAt(slotStartAt);
-                }
-                if (slot.getSlotEndAt() == null) {
-                    slot.setSlotEndAt(slotEndAt);
-                }
+                slot.setSlotStartAt(slotStartAt);
+                slot.setSlotEndAt(slotEndAt);
                 int bookedCount = slot.getBookedCount() != null ? slot.getBookedCount() : 0;
                 if (bookedCount >= safeCapacity) {
                     slot.setStatus(TimeSlotStatus.BOOKED);
@@ -322,15 +316,6 @@ public class TenantTimeSlotGeneratorServiceImpl extends BaseService implements T
             }
         }
         return windows;
-    }
-
-    private ZoneId resolveTenantZoneId() {
-        if (settingsRepository == null) {
-            return ZoneOffset.UTC;
-        }
-        return settingsRepository.findFirstByOrderByIdAsc()
-                .map(TenantTimeUtils::resolveTenantZoneId)
-                .orElse(ZoneOffset.UTC);
     }
 
     private record TimeWindow(LocalTime start, LocalTime end) {}

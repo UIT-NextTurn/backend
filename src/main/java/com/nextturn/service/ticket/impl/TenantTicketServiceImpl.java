@@ -23,7 +23,6 @@ import com.nextturn.exception.queue.QueueException;
 import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
-import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.staff.TenantStaffServiceRepository;
 import com.nextturn.repository.ticket.TenantProviderReassignmentAuditRepository;
@@ -31,6 +30,7 @@ import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.repository.ticket.TenantTicketAuditLogRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.checkin.TenantReceptionQrTokenService;
 import com.nextturn.service.queue.TenantSpecialistDispatchService;
 import com.nextturn.service.tenant.TenantCacheService;
@@ -63,7 +63,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -96,7 +95,7 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     private Executor postCommitExecutor;
 
     private TenantShiftRepository shiftRepository;
-    private TenantSettingsRepository settingsRepository;
+    private TenantCalendarSettingsService calendarSettingsService;
     private TenantStaffServiceRepository staffServiceRepository;
     private TenantSpecialistDispatchService specialistDispatchService;
     private TenantProviderReassignmentAuditRepository reassignmentAuditRepository;
@@ -108,8 +107,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     }
 
     @Autowired(required = false)
-    public void setSettingsRepository(TenantSettingsRepository settingsRepository) {
-        this.settingsRepository = settingsRepository;
+    public void setCalendarSettingsService(TenantCalendarSettingsService calendarSettingsService) {
+        this.calendarSettingsService = calendarSettingsService;
     }
 
     @Autowired(required = false)
@@ -203,7 +202,7 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
         }
 
         String tenantCode = resolveCurrentTenantCode();
-        ZoneId tenantZone = resolveTenantZoneId();
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
         LocalDate today = LocalDate.now(clock.withZone(tenantZone));
 
         boolean isAppointmentFlow = (request.getAppointmentId() != null && !request.getAppointmentId().isBlank())
@@ -604,15 +603,6 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                     .emit();
             return null;
         }
-    }
-
-    private ZoneId resolveTenantZoneId() {
-        if (settingsRepository == null) {
-            return ZoneOffset.UTC;
-        }
-        return settingsRepository.findFirstByOrderByIdAsc()
-                .map(TenantTimeUtils::resolveTenantZoneId)
-                .orElse(ZoneOffset.UTC);
     }
 
     private String resolveTargetServiceId(

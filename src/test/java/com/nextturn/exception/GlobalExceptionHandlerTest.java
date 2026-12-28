@@ -1,9 +1,6 @@
 package com.nextturn.exception;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.nextturn.dto.BaseResponse;
-import com.nextturn.dto.checkin.AppointmentCheckInRequest;
 import com.nextturn.exception.system.SystemErrorCode;
 import com.nextturn.exception.tenant.TenantErrorCode;
 import com.nextturn.exception.tenant.TenantException;
@@ -13,24 +10,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.CannotCreateTransactionException;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class GlobalExceptionHandlerTest {
 
@@ -131,36 +122,20 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("Should reject offset-naive clientTimestamp with 400 Bad Request and accept offset-aware ISO-8601")
-    void shouldRejectOffsetNaiveClientTimestampWith400BadRequest() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
-        mapper.registerModule(new JavaTimeModule());
+    @DisplayName("BaseResponse.timestamp should use UTC regardless of JVM default timezone")
+    void baseResponseTimestampShouldUseUtcRegardlessOfJvmTimezone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"));
+            LocalDateTime beforeUtc = LocalDateTime.now(ZoneOffset.UTC);
+            BaseResponse<Void> response = BaseResponse.ok("ok");
+            LocalDateTime afterUtc = LocalDateTime.now(ZoneOffset.UTC);
 
-        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new TestCheckInController())
-                .setControllerAdvice(handler)
-                .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper))
-                .build();
-
-        // Offset-naive timestamp MUST be rejected with 400 Bad Request (SYS_002)
-        mockMvc.perform(post("/test/check-in")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T16:48:00\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.errorCode").value(SystemErrorCode.VALIDATION_ERROR.code()));
-
-        // Offset-aware timestamp succeeds
-        mockMvc.perform(post("/test/check-in")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"appointmentId\":\"APT-1\",\"clientTimestamp\":\"2026-12-28T16:48:00+07:00\"}"))
-                .andExpect(status().isOk());
-    }
-
-    @RestController
-    static class TestCheckInController {
-        @PostMapping("/test/check-in")
-        public ResponseEntity<BaseResponse<String>> checkIn(@RequestBody AppointmentCheckInRequest request) {
-            return ResponseEntity.ok(BaseResponse.<String>builder().status(200).success(true).data("ok").build());
+            assertThat(response.getTimestamp()).isNotNull();
+            assertThat(Duration.between(beforeUtc, response.getTimestamp()).abs().toSeconds()).isLessThan(5);
+            assertThat(Duration.between(response.getTimestamp(), afterUtc).abs().toSeconds()).isLessThan(5);
+        } finally {
+            TimeZone.setDefault(original);
         }
     }
 }

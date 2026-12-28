@@ -1,5 +1,6 @@
 package com.nextturn.service.calendar;
 
+import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.dto.calendar.TimeSlotResponse;
 import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantShift;
@@ -22,6 +23,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
@@ -31,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -176,5 +179,58 @@ class TenantTimeSlotGeneratorServiceTest {
 
         verify(timeSlotRepository).deleteAll(anyList());
         verify(tenantCacheService).cacheTenantSlots(eq(TENANT_CODE), eq("srv-1"), eq(workDate), anyList());
+    }
+
+    @Test
+    @DisplayName("generateTimeSlotsForShift: writes UTC slotStartAt/slotEndAt matching tenantZone and overwrites stale instants on timezone change")
+    void generateTimeSlotsForShift_ComputesAndOverwritesUtcInstantsFromTenantZone() {
+        TenantCalendarSettingsService settingsService = mock(TenantCalendarSettingsService.class);
+        when(settingsService.getSettings()).thenReturn(
+                CalendarSettingsResponse.builder().id("s-1").timeZone("Asia/Ho_Chi_Minh").build()
+        );
+        generatorService.setCalendarSettingsService(settingsService);
+
+        LocalDate workDate = LocalDate.of(2026, 12, 28);
+        TenantShift morningShift = TenantShift.builder()
+                .id("shift-tz")
+                .staff(staff)
+                .service(service)
+                .workDate(workDate)
+                .shiftStart(LocalTime.of(8, 0))
+                .shiftEnd(LocalTime.of(9, 0))
+                .status(ShiftStatus.SCHEDULED)
+                .build();
+
+        // First slot already exists with stale UTC instants (08:00Z instead of 01:00Z)
+        TenantTimeSlot staleExistingSlot = TenantTimeSlot.builder()
+                .id("stale-slot")
+                .service(service)
+                .workDate(workDate)
+                .slotStart(LocalTime.of(8, 0))
+                .slotEnd(LocalTime.of(8, 30))
+                .slotStartAt(Instant.parse("2026-12-28T08:00:00Z"))
+                .slotEndAt(Instant.parse("2026-12-28T08:30:00Z"))
+                .capacityPerSlot(1)
+                .bookedCount(0)
+                .status(TimeSlotStatus.AVAILABLE)
+                .build();
+
+        when(shiftRepository.countActiveStaffCoveringSlot(eq("srv-1"), eq(workDate), any(LocalTime.class), any(LocalTime.class)))
+                .thenReturn(1);
+        when(timeSlotRepository.findByServiceIdAndWorkDateAndSlotStartAndSlotEnd("srv-1", workDate, LocalTime.of(8, 0), LocalTime.of(8, 30)))
+                .thenReturn(Optional.of(staleExistingSlot));
+        when(timeSlotRepository.findByServiceIdAndWorkDateAndSlotStartAndSlotEnd("srv-1", workDate, LocalTime.of(8, 30), LocalTime.of(9, 0)))
+                .thenReturn(Optional.empty());
+        when(timeSlotRepository.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        List<TimeSlotResponse> result = generatorService.generateTimeSlotsForShift(morningShift);
+
+        assertThat(result).hasSize(2);
+        // Existing slot's stale UTC bounds are overwritten to 01:00Z - 01:30Z (08:00 - 08:30 ICT)
+        assertThat(staleExistingSlot.getSlotStartAt()).isEqualTo(Instant.parse("2026-12-28T01:00:00Z"));
+        assertThat(staleExistingSlot.getSlotEndAt()).isEqualTo(Instant.parse("2026-12-28T01:30:00Z"));
+        // Newly created slot gets 01:30Z - 02:00Z (08:30 - 09:00 ICT)
+        assertThat(result.get(1).getSlotStartAt()).isEqualTo(Instant.parse("2026-12-28T01:30:00Z"));
+        assertThat(result.get(1).getSlotEndAt()).isEqualTo(Instant.parse("2026-12-28T02:00:00Z"));
     }
 }

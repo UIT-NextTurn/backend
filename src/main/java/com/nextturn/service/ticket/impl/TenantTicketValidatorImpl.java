@@ -17,11 +17,11 @@ import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.auth.CentralTenantRepository;
-import com.nextturn.repository.calendar.TenantSettingsRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.service.TenantServiceRepository;
 import com.nextturn.repository.tenant.CentralTenantQuotaRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.ticket.TenantTicketValidator;
 import com.nextturn.util.TenantTimeUtils;
 import com.nextturn.infrastructure.logging.LogContract;
@@ -38,7 +38,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,7 +61,7 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
     private final TenantShiftRepository shiftRepository;
     private final CentralTenantRepository centralTenantRepository;
     private final CentralTenantQuotaRepository quotaRepository;
-    private final TenantSettingsRepository settingsRepository;
+    private final TenantCalendarSettingsService calendarSettingsService;
     private final Clock clock;
 
     @Autowired
@@ -73,7 +72,7 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
             @Autowired(required = false) TenantShiftRepository shiftRepository,
             @Autowired(required = false) CentralTenantRepository centralTenantRepository,
             @Autowired(required = false) CentralTenantQuotaRepository quotaRepository,
-            @Autowired(required = false) TenantSettingsRepository settingsRepository,
+            @Autowired(required = false) TenantCalendarSettingsService calendarSettingsService,
             @Autowired(required = false) Clock clock
     ) {
         this.serviceRepository = serviceRepository;
@@ -82,7 +81,7 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
         this.shiftRepository = shiftRepository;
         this.centralTenantRepository = centralTenantRepository;
         this.quotaRepository = quotaRepository;
-        this.settingsRepository = settingsRepository;
+        this.calendarSettingsService = calendarSettingsService;
         this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
@@ -136,8 +135,8 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
             throw new AppointmentException(AppointmentErrorCode.APPOINTMENT_NOT_FOUND);
         }
 
-        ZoneId tenantZone = resolveTenantZoneId();
-        // Strictly server-authoritative UTC time; never derive check-in "now" from clientTimestamp
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
+        // Strictly server-authoritative UTC time
         Instant now = Instant.now(clock);
 
         TenantTimeSlot slot = appointment.getSlot();
@@ -150,7 +149,11 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
         boolean withinUtcWindow = slotStartAt != null
                 && !now.isBefore(earliestAllowed)
                 && !now.isAfter(latestAllowed);
-        if (!appointmentDate.equals(effectiveToday) && !withinUtcWindow) {
+        boolean windowOverlapsToday = slotStartAt != null && (
+                earliestAllowed.atZone(tenantZone).toLocalDate().equals(effectiveToday)
+                        || latestAllowed.atZone(tenantZone).toLocalDate().equals(effectiveToday)
+        );
+        if (!appointmentDate.equals(effectiveToday) && !withinUtcWindow && !windowOverlapsToday) {
             throw new TicketException(TicketErrorCode.APPOINTMENT_WRONG_DATE);
         }
 
@@ -222,7 +225,7 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
             List<TenantShift> todayShifts = shiftRepository.searchShifts(
                     today, null, null, null, service.getId(), ShiftStatus.SCHEDULED
             );
-            LocalTime nowTime = LocalTime.now(clock.withZone(resolveTenantZoneId()));
+            LocalTime nowTime = LocalTime.now(clock.withZone(TenantTimeUtils.resolveTenantZoneId(calendarSettingsService)));
             boolean hasActiveShiftNow = todayShifts.stream()
                     .anyMatch(s -> !s.getShiftStart().isAfter(nowTime) && s.getShiftEnd().isAfter(nowTime));
             if (todayShifts.isEmpty() || !hasActiveShiftNow) {
@@ -280,15 +283,6 @@ public class TenantTicketValidatorImpl implements TenantTicketValidator {
                         }
                     }
                 });
-    }
-
-    private ZoneId resolveTenantZoneId() {
-        if (settingsRepository == null) {
-            return ZoneOffset.UTC;
-        }
-        return settingsRepository.findFirstByOrderByIdAsc()
-                .map(TenantTimeUtils::resolveTenantZoneId)
-                .orElse(ZoneOffset.UTC);
     }
 
     private Map<String, Object> buildCheckInWindowErrorData(
