@@ -402,4 +402,141 @@ class KeycloakTokenServiceTest {
                 .satisfies(ex -> assertThat(((AuthException) ex).getCode())
                         .isEqualTo(AuthErrorCode.KEYCLOAK_UNAVAILABLE.code()));
     }
+
+    @Test
+    @DisplayName("syncCustomerIdentity supplies non-blank lastName for single-word names so Keycloak User Profile passes")
+    void syncCustomerIdentity_ProvidesFallbackLastNameForSingleWordName() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String searchByEmail = ADMIN_USERS_URL + "?email=admin@phanm.int.eu.org&exact=true&briefRepresentation=false";
+        String searchByUsername = ADMIN_USERS_URL + "?username=admin@phanm.int.eu.org&exact=true&briefRepresentation=false";
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByUsername))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(allOf(
+                        containsString("\"firstName\":\"Admin\""),
+                        containsString("\"lastName\":\"Customer\""),
+                        not(containsString("\"lastName\":\"\""))
+                )))
+                .andRespond(withStatus(HttpStatus.CREATED)
+                        .location(URI.create(ADMIN_USERS_URL + "/kc-admin-1")));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "?clientId=nextturn-backend"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"client-uuid\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "/client-uuid/roles/END_USER"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"id\":\"role-uuid\",\"name\":\"END_USER\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-admin-1/role-mappings/clients/client-uuid"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.NO_CONTENT));
+
+        String keycloakUserId = service.syncCustomerIdentity("admin@phanm.int.eu.org", "Admin", "central-user-admin");
+
+        assertThat(keycloakUserId).isEqualTo("kc-admin-1");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("syncCustomerIdentity heals existing Keycloak customer missing lastName")
+    void syncCustomerIdentity_HealsExistingCustomerMissingLastName() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        String searchByEmail = ADMIN_USERS_URL + "?email=admin@phanm.int.eu.org&exact=true&briefRepresentation=false";
+        String existingUserJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-admin-1",
+                "username", "admin@phanm.int.eu.org",
+                "email", "admin@phanm.int.eu.org",
+                "firstName", "Admin",
+                "enabled", true,
+                "emailVerified", true,
+                "requiredActions", List.of(),
+                "attributes", Map.of("central_user_id", List.of("central-user-admin"))
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(searchByEmail))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + existingUserJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-admin-1"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(existingUserJson, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-admin-1"))
+                .andExpect(method(HttpMethod.PUT))
+                .andExpect(content().string(allOf(
+                        containsString("\"firstName\":\"Admin\""),
+                        containsString("\"lastName\":\"Customer\"")
+                )))
+                .andRespond(withNoContent());
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "?clientId=nextturn-backend"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"client-uuid\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "/client-uuid/roles/END_USER"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"id\":\"role-uuid\",\"name\":\"END_USER\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-admin-1/role-mappings/clients/client-uuid"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.NO_CONTENT));
+
+        String keycloakUserId = service.syncCustomerIdentity("admin@phanm.int.eu.org", "Admin", "central-user-admin");
+
+        assertThat(keycloakUserId).isEqualTo("kc-admin-1");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("syncCustomerIdentity percent-encodes '+' in email search query so plus-addressed customers are found")
+    void syncCustomerIdentity_EncodesPlusSignInLookupQuery() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakTokenService service = new KeycloakTokenService(properties, builder.build(), objectMapper);
+
+        URI expectedSearchUri = URI.create(ADMIN_USERS_URL + "?email=phanm%2Bcust1@phanm.int.eu.org&exact=true&briefRepresentation=false");
+        String existingUserJson = objectMapper.writeValueAsString(Map.of(
+                "id", "kc-plus-1",
+                "username", "phanm+cust1@phanm.int.eu.org",
+                "email", "phanm+cust1@phanm.int.eu.org",
+                "firstName", "Phanm+cust1",
+                "lastName", "Customer",
+                "enabled", true,
+                "emailVerified", true,
+                "requiredActions", List.of(),
+                "attributes", Map.of("central_user_id", List.of("central-user-plus"))
+        ));
+
+        server.expect(requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"access_token\":\"admin-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(expectedSearchUri))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[" + existingUserJson + "]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "?clientId=nextturn-backend"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"client-uuid\"}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_CLIENTS_URL + "/client-uuid/roles/END_USER"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"id\":\"role-uuid\",\"name\":\"END_USER\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN_USERS_URL + "/kc-plus-1/role-mappings/clients/client-uuid"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.NO_CONTENT));
+
+        String keycloakUserId = service.syncCustomerIdentity("phanm+cust1@phanm.int.eu.org", "Phanm+cust1", "central-user-plus");
+
+        assertThat(keycloakUserId).isEqualTo("kc-plus-1");
+        server.verify();
+    }
 }

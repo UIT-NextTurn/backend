@@ -205,6 +205,7 @@ jobs:
               --name "${CONTAINER_NAME}" \
               --restart unless-stopped \
               --network nextturn-network \
+              --add-host=nextturn-dev:host-gateway \
               -p "${PORT_MAPPING}" \
               --env-file "$ENV_FILE" \
               -e "CORS_ALLOWED_HEADERS=Origin,Content-Type,Accept,Authorization,X-Requested-With,X-Tenant-Code,X-Tenant-Id,X-Widget-Key,Last-Event-ID" \

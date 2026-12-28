@@ -33,6 +33,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.util.UriUtils;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +59,9 @@ public class KeycloakTokenService {
 
     /** Keycloak user attribute/claim linking a customer to {@code central__users.id}. */
     private static final String CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE = "central_user_id";
+
+    private static final String DEFAULT_CUSTOMER_FIRST_NAME = "Customer";
+    private static final String DEFAULT_CUSTOMER_LAST_NAME = "Customer";
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -529,18 +533,29 @@ public class KeycloakTokenService {
     }
 
     private JsonNode findKeycloakUser(String adminToken, String normalizedContact) {
-        String adminUsersUrl = properties.adminUsersEndpoint();
-        JsonNode byEmail = searchKeycloakUsers(adminToken, adminUsersUrl + "?email=" + normalizedContact + "&exact=true&briefRepresentation=false");
+        JsonNode byEmail = searchKeycloakUsers(adminToken, buildUserSearchUri("email", normalizedContact, true));
         if (byEmail != null) {
             return byEmail;
         }
-        return searchKeycloakUsers(adminToken, adminUsersUrl + "?username=" + normalizedContact + "&exact=true&briefRepresentation=false");
+        return searchKeycloakUsers(adminToken, buildUserSearchUri("username", normalizedContact, true));
     }
 
-    private JsonNode searchKeycloakUsers(String adminToken, String searchUrl) {
+    private URI buildUserSearchUri(String paramName, String value, boolean includeFullRepresentation) {
+        String encodedValue = UriUtils.encodeQueryParam(value, StandardCharsets.UTF_8)
+                .replace("+", "%2B");
+        StringBuilder url = new StringBuilder(properties.adminUsersEndpoint())
+                .append("?").append(paramName).append("=").append(encodedValue)
+                .append("&exact=true");
+        if (includeFullRepresentation) {
+            url.append("&briefRepresentation=false");
+        }
+        return URI.create(url.toString());
+    }
+
+    private JsonNode searchKeycloakUsers(String adminToken, URI searchUri) {
         try {
             String response = restClient.get()
-                    .uri(searchUrl)
+                    .uri(searchUri)
                     .header("Authorization", "Bearer " + adminToken)
                     .retrieve()
                     .body(String.class);
@@ -591,6 +606,10 @@ public class KeycloakTokenService {
         if (user.path("requiredActions").isArray() && !user.path("requiredActions").isEmpty()) {
             return true;
         }
+        if (user.path(OAuth2Constant.FIELD_FIRST_NAME).asText("").isBlank()
+                || user.path(OAuth2Constant.FIELD_LAST_NAME).asText("").isBlank()) {
+            return true;
+        }
         if (hasCentralUserId) {
             String current = user.path("attributes").path(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE).isArray()
                     ? user.path("attributes").path(CUSTOMER_CENTRAL_USER_ID_ATTRIBUTE).path(0).asText(null)
@@ -630,6 +649,14 @@ public class KeycloakTokenService {
         if (fullName != null && !fullName.isBlank()) {
             applyFullName(userPayload, fullName);
         }
+        if (!userPayload.hasNonNull(OAuth2Constant.FIELD_FIRST_NAME)
+                || userPayload.path(OAuth2Constant.FIELD_FIRST_NAME).asText("").isBlank()) {
+            userPayload.put(OAuth2Constant.FIELD_FIRST_NAME, DEFAULT_CUSTOMER_FIRST_NAME);
+        }
+        if (!userPayload.hasNonNull(OAuth2Constant.FIELD_LAST_NAME)
+                || userPayload.path(OAuth2Constant.FIELD_LAST_NAME).asText("").isBlank()) {
+            userPayload.put(OAuth2Constant.FIELD_LAST_NAME, DEFAULT_CUSTOMER_LAST_NAME);
+        }
         JsonNode baseAttributes = base.path("attributes");
         ObjectNode attributes = baseAttributes.isObject()
                 ? ((ObjectNode) baseAttributes).deepCopy()
@@ -658,12 +685,12 @@ public class KeycloakTokenService {
     }
 
     private void applyFullName(ObjectNode userPayload, String fullName) {
-        String firstName = "Customer";
-        String lastName = "";
+        String firstName = DEFAULT_CUSTOMER_FIRST_NAME;
+        String lastName = DEFAULT_CUSTOMER_LAST_NAME;
         if (fullName != null && !fullName.isBlank()) {
             String[] parts = fullName.trim().split("\\s+", 2);
             firstName = parts[0];
-            lastName = parts.length > 1 ? parts[1] : "";
+            lastName = (parts.length > 1 && !parts[1].isBlank()) ? parts[1] : DEFAULT_CUSTOMER_LAST_NAME;
         }
         userPayload.put(OAuth2Constant.FIELD_FIRST_NAME, firstName);
         userPayload.put(OAuth2Constant.FIELD_LAST_NAME, lastName);
@@ -1324,11 +1351,10 @@ public class KeycloakTokenService {
         }
 
         try {
-            String adminUsersUrl = properties.adminUsersEndpoint();
             String normalizedEmail = email.trim().toLowerCase();
-            String searchUrl = adminUsersUrl + "?email=" + normalizedEmail + "&exact=true";
+            URI searchUri = buildUserSearchUri("email", normalizedEmail, false);
             String searchResponse = restClient.get()
-                    .uri(searchUrl)
+                    .uri(searchUri)
                     .header("Authorization", "Bearer " + adminToken)
                     .retrieve()
                     .body(String.class);
@@ -1397,9 +1423,9 @@ public class KeycloakTokenService {
         String normalizedEmail = email.trim().toLowerCase();
 
         try {
-            String searchUrl = adminUsersUrl + "?email=" + normalizedEmail + "&exact=true";
+            URI searchUri = buildUserSearchUri("email", normalizedEmail, false);
             String searchResponse = restClient.get()
-                    .uri(searchUrl)
+                    .uri(searchUri)
                     .header("Authorization", "Bearer " + adminToken)
                     .retrieve()
                     .body(String.class);
@@ -1418,7 +1444,7 @@ public class KeycloakTokenService {
                 if (fullName != null && !fullName.isBlank()) {
                     String[] parts = fullName.trim().split("\\s+", 2);
                     firstName = parts[0];
-                    lastName = parts.length > 1 ? parts[1] : "";
+                    lastName = (parts.length > 1 && !parts[1].isBlank()) ? parts[1] : "Member";
                 }
 
                 var userPayload = objectMapper.createObjectNode();
@@ -1477,9 +1503,9 @@ public class KeycloakTokenService {
                     String path = location.getPath();
                     keycloakUserId = path.substring(path.lastIndexOf('/') + 1);
                 } else {
-                    String searchUrlByEmail = adminUsersUrl + "?email=" + normalizedEmail + "&exact=true";
+                    URI searchUriByEmail = buildUserSearchUri("email", normalizedEmail, false);
                     String reSearch = restClient.get()
-                            .uri(searchUrlByEmail)
+                            .uri(searchUriByEmail)
                             .header("Authorization", "Bearer " + adminToken)
                             .retrieve()
                             .body(String.class);
