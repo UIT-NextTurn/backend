@@ -100,6 +100,9 @@ public class TenantCheckInServiceImpl extends BaseService implements TenantCheck
                 .qrToken(request.getQrToken())
                 .appointmentId(request.getAppointmentId())
                 .receptionQrToken(request.getReceptionQrToken())
+                .overrideProviderId(request.getOverrideProviderId())
+                .autoRoute(Boolean.TRUE.equals(request.getAutoRoute()))
+                .reassignmentReason(request.getReassignmentReason())
                 .build();
         return ticketService.issueTicket(ticketRequest);
     }

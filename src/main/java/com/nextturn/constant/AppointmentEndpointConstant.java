@@ -17,5 +17,6 @@ public final class AppointmentEndpointConstant {
     public static final String APPOINTMENT_LOOKUP = "/lookup";
     public static final String APPOINTMENT_CANCEL = "/{appointmentId}/cancel";
     public static final String APPOINTMENT_RESCHEDULE = "/{appointmentId}/reschedule";
+    public static final String APPOINTMENT_REASSIGN_PROVIDER = "/{appointmentId}/provider";
     public static final String MY_APPOINTMENTS = "/my";
 }

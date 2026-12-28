@@ -4,28 +4,34 @@ import com.nextturn.constant.ValkeyKeyConstant;
 import com.nextturn.dto.ticket.IssueTicketRequest;
 import com.nextturn.dto.ticket.TicketResponse;
 import com.nextturn.entity.TenantAppointment;
+import com.nextturn.entity.TenantProviderReassignmentAudit;
 import com.nextturn.entity.TenantQueueTicket;
 import com.nextturn.entity.TenantReceptionPoint;
 import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTicketAuditLog;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.ProviderAssignmentMode;
 import com.nextturn.enums.StaffRole;
 import com.nextturn.enums.StaffStatus;
 import com.nextturn.enums.TicketCustomerType;
 import com.nextturn.enums.TicketStatus;
 import com.nextturn.exception.checkin.CheckInErrorCode;
 import com.nextturn.exception.checkin.CheckInException;
+import com.nextturn.exception.queue.QueueErrorCode;
+import com.nextturn.exception.queue.QueueException;
 import com.nextturn.exception.ticket.TicketErrorCode;
 import com.nextturn.exception.ticket.TicketException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.staff.TenantStaffServiceRepository;
+import com.nextturn.repository.ticket.TenantProviderReassignmentAuditRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.repository.ticket.TenantTicketAuditLogRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.infrastructure.multitenancy.TenantContextHolder;
 import com.nextturn.service.checkin.TenantReceptionQrTokenService;
+import com.nextturn.service.queue.TenantSpecialistDispatchService;
 import com.nextturn.service.tenant.TenantCacheService;
 import com.nextturn.service.ticket.TenantTicketQueryService;
 import com.nextturn.service.ticket.TenantTicketSequenceGenerator;
@@ -85,6 +91,8 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
 
     private TenantShiftRepository shiftRepository;
     private TenantStaffServiceRepository staffServiceRepository;
+    private TenantSpecialistDispatchService specialistDispatchService;
+    private TenantProviderReassignmentAuditRepository reassignmentAuditRepository;
 
     @Autowired(required = false)
     public void setShiftRepository(TenantShiftRepository shiftRepository) {
@@ -94,6 +102,16 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     @Autowired(required = false)
     public void setStaffServiceRepository(TenantStaffServiceRepository staffServiceRepository) {
         this.staffServiceRepository = staffServiceRepository;
+    }
+
+    @Autowired(required = false)
+    public void setSpecialistDispatchService(TenantSpecialistDispatchService specialistDispatchService) {
+        this.specialistDispatchService = specialistDispatchService;
+    }
+
+    @Autowired(required = false)
+    public void setReassignmentAuditRepository(TenantProviderReassignmentAuditRepository reassignmentAuditRepository) {
+        this.reassignmentAuditRepository = reassignmentAuditRepository;
     }
 
     @Autowired(required = false)
@@ -224,6 +242,43 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                     validator.validateWalkInEligibility(service, request.getCustomerPhone(), today);
                 }
 
+                LocalDateTime issuedAt = LocalDateTime.now();
+
+                boolean explicitAutoRoute = Boolean.TRUE.equals(request.getAutoRoute());
+                String explicitOverrideProviderId = (request.getOverrideProviderId() != null
+                        && !request.getOverrideProviderId().isBlank())
+                        ? request.getOverrideProviderId().trim()
+                        : null;
+                if (explicitAutoRoute && explicitOverrideProviderId != null) {
+                    throw new TicketException(
+                            TicketErrorCode.INVALID_TICKET_STATE,
+                            "Không thể đồng thời chỉ định chuyên viên thay thế và bật chế độ tự động phân bổ."
+                    );
+                }
+
+                String priorProviderId = preValidatedAppointment != null
+                        && preValidatedAppointment.getRequestedProvider() != null
+                        ? preValidatedAppointment.getRequestedProvider().getId()
+                        : null;
+
+                TenantStaff preferredProvider;
+                ProviderAssignmentMode auditMode = null;
+                if (explicitAutoRoute) {
+                    preferredProvider = null;
+                    auditMode = ProviderAssignmentMode.AUTO_ROUTE;
+                } else if (explicitOverrideProviderId != null) {
+                    preferredProvider = validateOverrideProviderForCheckIn(
+                            service,
+                            explicitOverrideProviderId,
+                            today,
+                            issuedAt.toLocalTime(),
+                            preValidatedAppointment != null ? preValidatedAppointment.getId() : null
+                    );
+                    auditMode = ProviderAssignmentMode.SPECIFIC;
+                } else {
+                    preferredProvider = resolvePreferredProvider(preValidatedAppointment, service, today);
+                }
+
                 // Atomic Lua INCR sequence generation (A-001 .. A-999 -> A-1000)
                 GeneratedTicketNumber generated = sequenceGenerator.nextTicketNumber(tenantCode, service, today);
 
@@ -239,10 +294,6 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                 TicketCustomerType customerType = preValidatedAppointment != null
                         ? TicketCustomerType.APPOINTMENT
                         : TicketCustomerType.WALK_IN;
-
-                LocalDateTime issuedAt = LocalDateTime.now();
-
-                TenantStaff preferredProvider = resolvePreferredProvider(preValidatedAppointment, service, today);
 
                 TenantQueueTicket ticket = TenantQueueTicket.builder()
                         .id(UUID.randomUUID().toString())
@@ -267,13 +318,18 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
 
                 // Transition appointment status to CHECKED_IN when ticket is issued
                 if (preValidatedAppointment != null && appointmentRepository != null) {
+                    if (auditMode != null) {
+                        preValidatedAppointment.setRequestedProvider(preferredProvider);
+                    }
                     preValidatedAppointment.setStatus(AppointmentStatus.CHECKED_IN);
                     appointmentRepository.save(preValidatedAppointment);
                 }
 
                 // Record audit log entry (Section 3.16)
+                String actorId = (request.getActorId() != null && !request.getActorId().isBlank())
+                        ? request.getActorId().trim()
+                        : (customerPhone != null ? customerPhone : "SYSTEM");
                 if (auditLogRepository != null) {
-                    String actorId = customerPhone != null ? customerPhone : "SYSTEM";
                     TenantTicketAuditLog auditLog = TenantTicketAuditLog.builder()
                             .id(UUID.randomUUID().toString())
                             .ticket(persisted)
@@ -282,6 +338,22 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
                             .newState(TicketStatus.WAITING)
                             .build();
                     auditLogRepository.save(auditLog);
+                }
+
+                if (auditMode != null && reassignmentAuditRepository != null) {
+                    TenantProviderReassignmentAudit reassignmentAudit = TenantProviderReassignmentAudit.builder()
+                            .id(UUID.randomUUID().toString())
+                            .appointment(preValidatedAppointment)
+                            .ticket(persisted)
+                            .actorId(actorId)
+                            .previousProviderId(priorProviderId)
+                            .newProviderId(preferredProvider != null ? preferredProvider.getId() : null)
+                            .assignmentMode(auditMode)
+                            .reason(request.getReassignmentReason() != null && !request.getReassignmentReason().isBlank()
+                                    ? request.getReassignmentReason().trim()
+                                    : null)
+                            .build();
+                    reassignmentAuditRepository.save(reassignmentAudit);
                 }
 
                 // Flush & build DTO inside active JPA session so lazy associations (service, receptionPoint) stay initialized
@@ -446,6 +518,33 @@ public class TenantTicketServiceImpl extends BaseService implements TenantTicket
     @Override
     public List<TicketResponse> getTicketsForDate(LocalDate workDate, String serviceId) {
         return queryService.getTicketsForDate(workDate, serviceId);
+    }
+
+    private TenantStaff validateOverrideProviderForCheckIn(
+            TenantService service,
+            String overrideProviderId,
+            LocalDate today,
+            java.time.LocalTime nowTime,
+            String excludedAppointmentId
+    ) {
+        if (specialistDispatchService != null) {
+            return specialistDispatchService.selectOrValidateSpecialist(
+                    service.getId(),
+                    overrideProviderId,
+                    today,
+                    nowTime,
+                    service.getStandardDuration(),
+                    excludedAppointmentId
+            );
+        }
+        if (shiftRepository != null) {
+            return shiftRepository.findActiveSpecialistsInShiftForService(service.getId(), today, nowTime)
+                    .stream()
+                    .filter(st -> st.getId().equals(overrideProviderId))
+                    .findFirst()
+                    .orElseThrow(() -> new QueueException(QueueErrorCode.SPECIALIST_NOT_AVAILABLE));
+        }
+        throw new QueueException(QueueErrorCode.SPECIALIST_NOT_AVAILABLE);
     }
 
     /**

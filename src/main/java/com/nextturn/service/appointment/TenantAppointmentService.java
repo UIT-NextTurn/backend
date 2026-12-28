@@ -3,6 +3,7 @@ package com.nextturn.service.appointment;
 import com.nextturn.dto.appointment.AppointmentResponse;
 import com.nextturn.dto.appointment.CancelAppointmentRequest;
 import com.nextturn.dto.appointment.CreateAppointmentRequest;
+import com.nextturn.dto.appointment.ReassignAppointmentProviderRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
 import com.nextturn.dto.calendar.SlotHoldingResponse;
 import com.nextturn.dto.calendar.TimeSlotResponse;
@@ -86,6 +87,22 @@ public interface TenantAppointmentService {
             RescheduleAppointmentRequest request,
             String authenticatedUserId,
             boolean isAdminOrStaff
+    );
+
+    /**
+     * Consensually reassigns the Service Point (Specialist) on a CONFIRMED appointment before check-in,
+     * either to a specific eligible in-shift specialist or to pooled auto-routing, recording an immutable
+     * audit trail entry.
+     *
+     * @param appointmentIdentifier appointment UUID or appointmentCode
+     * @param request               reassignment payload (providerId or autoRoute, optional reason)
+     * @param actorId               staff or admin actor identifier for audit trail
+     * @return updated appointment response
+     */
+    AppointmentResponse reassignAppointmentProvider(
+            String appointmentIdentifier,
+            ReassignAppointmentProviderRequest request,
+            String actorId
     );
 
     /**

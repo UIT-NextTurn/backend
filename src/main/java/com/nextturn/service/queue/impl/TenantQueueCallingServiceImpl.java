@@ -1,19 +1,29 @@
 package com.nextturn.service.queue.impl;
 
+import com.nextturn.constant.ValkeyKeyConstant;
 import com.nextturn.dto.queue.CallNextTicketRequest;
+import com.nextturn.dto.queue.ImmediateIntakeRequest;
 import com.nextturn.dto.queue.LobbyDisplayResponse;
 import com.nextturn.dto.queue.QueueBoardResponse;
 import com.nextturn.dto.queue.QueueTicketSummaryResponse;
+import com.nextturn.dto.queue.ReassignTicketProviderRequest;
 import com.nextturn.dto.queue.ServeTicketRequest;
 import com.nextturn.dto.queue.TicketTransitionRequest;
+import com.nextturn.dto.ticket.IssueTicketRequest;
 import com.nextturn.dto.ticket.TicketResponse;
 import com.nextturn.entity.TenantAppointment;
+import com.nextturn.entity.TenantProviderReassignmentAudit;
 import com.nextturn.entity.TenantQueueTicket;
+import com.nextturn.entity.TenantReceptionPoint;
 import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantStaff;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.ProviderAssignmentMode;
 import com.nextturn.enums.ServiceStatus;
+import com.nextturn.enums.TicketCustomerType;
 import com.nextturn.enums.TicketStatus;
+import com.nextturn.exception.checkin.CheckInErrorCode;
+import com.nextturn.exception.checkin.CheckInException;
 import com.nextturn.exception.counter.CounterErrorCode;
 import com.nextturn.exception.counter.CounterException;
 import com.nextturn.exception.queue.QueueErrorCode;
@@ -24,16 +34,22 @@ import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.service.TenantServiceRepository;
 import com.nextturn.repository.staff.TenantStaffRepository;
+import com.nextturn.repository.ticket.TenantProviderReassignmentAuditRepository;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
 import com.nextturn.service.BaseService;
+import com.nextturn.service.checkin.TenantReceptionQrTokenService;
 import com.nextturn.service.feedback.TenantFeedbackService;
 import com.nextturn.service.notification.TenantQueueAlertService;
 import com.nextturn.service.queue.TenantLobbySseBroadcaster;
 import com.nextturn.service.queue.TenantQueueCallingService;
 import com.nextturn.service.queue.TenantSpecialistDispatchService;
 import com.nextturn.service.queue.TenantTicketStateMachine;
+import com.nextturn.service.tenant.TenantCacheService;
 import com.nextturn.service.ticket.TenantTicketQueryService;
+import com.nextturn.service.ticket.TenantTicketSequenceGenerator;
+import com.nextturn.service.ticket.TenantTicketSequenceGenerator.GeneratedTicketNumber;
 import com.nextturn.service.ticket.TenantTicketSseBroadcaster;
+import com.nextturn.service.ticket.TenantTicketValidator;
 import com.nextturn.config.AsyncConfig;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
@@ -59,6 +75,9 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 
 /**
@@ -88,6 +107,36 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
     private TenantFeedbackService feedbackService;
     private com.nextturn.service.dashboard.DashboardAnalyticsSyncService dashboardAnalyticsSyncService;
     private Executor postCommitExecutor;
+    private TenantProviderReassignmentAuditRepository reassignmentAuditRepository;
+    private TenantTicketValidator ticketValidator;
+    private TenantTicketSequenceGenerator ticketSequenceGenerator;
+    private TenantReceptionQrTokenService receptionQrTokenService;
+    private TenantCacheService cacheService;
+
+    @Autowired(required = false)
+    public void setReassignmentAuditRepository(TenantProviderReassignmentAuditRepository reassignmentAuditRepository) {
+        this.reassignmentAuditRepository = reassignmentAuditRepository;
+    }
+
+    @Autowired(required = false)
+    public void setTicketValidator(TenantTicketValidator ticketValidator) {
+        this.ticketValidator = ticketValidator;
+    }
+
+    @Autowired(required = false)
+    public void setTicketSequenceGenerator(TenantTicketSequenceGenerator ticketSequenceGenerator) {
+        this.ticketSequenceGenerator = ticketSequenceGenerator;
+    }
+
+    @Autowired(required = false)
+    public void setReceptionQrTokenService(TenantReceptionQrTokenService receptionQrTokenService) {
+        this.receptionQrTokenService = receptionQrTokenService;
+    }
+
+    @Autowired(required = false)
+    public void setCacheService(TenantCacheService cacheService) {
+        this.cacheService = cacheService;
+    }
 
     @Autowired(required = false)
     @Qualifier(AsyncConfig.QUEUE_EVENT_EXECUTOR)
@@ -268,6 +317,395 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
                 .outcome(LogOutcome.SUCCESS)
                 .tenant(tenantCode)
                 .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
+                .field("provider", outcome.response().getProviderName())
+                .emit();
+        return outcome.response();
+    }
+
+    @Override
+    public TicketResponse reassignTicketProvider(
+            String ticketId,
+            ReassignTicketProviderRequest request,
+            AuthenticatedUser caller
+    ) {
+        if (request == null) {
+            throw new TicketException(TicketErrorCode.INVALID_TICKET_STATE, "Yêu cầu chuyển chuyên viên không được để trống.");
+        }
+        boolean autoRoute = Boolean.TRUE.equals(request.getAutoRoute());
+        String targetProviderId = (request.getProviderId() != null && !request.getProviderId().isBlank())
+                ? request.getProviderId().trim()
+                : null;
+        if (autoRoute && targetProviderId != null) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    "Không thể đồng thời chỉ định chuyên viên thay thế và bật chế độ tự động phân bổ."
+            );
+        }
+        if (!autoRoute && targetProviderId == null) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    "Vui lòng chọn chuyên viên thay thế hoặc bật chế độ tự động phân bổ."
+            );
+        }
+
+        String tenantCode = resolveCurrentTenantCode();
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        LocalTime nowTime = now.toLocalTime();
+        String cleanReason = (request.getReason() != null && !request.getReason().isBlank())
+                ? request.getReason().trim()
+                : null;
+
+        CallOutcome outcome = executeInTransaction(status -> {
+            TenantQueueTicket ticket = findTicketOrThrow(ticketId);
+            stateMachine.assertValidProviderReassignment(ticket, request.getExpectedVersion());
+
+            String priorProviderId = ticket.getProvider() != null ? ticket.getProvider().getId() : null;
+            String excludedAppointmentId = ticket.getAppointment() != null ? ticket.getAppointment().getId() : null;
+            Integer serviceDuration = ticket.getService() != null ? ticket.getService().getStandardDuration() : null;
+
+            TenantStaff resolvedProvider = null;
+            ProviderAssignmentMode mode;
+            if (autoRoute) {
+                mode = ProviderAssignmentMode.AUTO_ROUTE;
+            } else {
+                mode = ProviderAssignmentMode.SPECIFIC;
+                resolvedProvider = specialistDispatchService.selectOrValidateSpecialist(
+                        ticket.getService().getId(),
+                        targetProviderId,
+                        today,
+                        nowTime,
+                        serviceDuration,
+                        excludedAppointmentId
+                );
+            }
+
+            ticket.setProvider(resolvedProvider);
+            TenantQueueTicket saved = saveAndFlushSafe(ticket);
+
+            if (saved.getAppointment() != null && appointmentRepository != null) {
+                saved.getAppointment().setRequestedProvider(resolvedProvider);
+                appointmentRepository.save(saved.getAppointment());
+            }
+
+            TenantStaff actorStaff = resolveCounterStaff(null, caller);
+            String actorId = resolveActorId(actorStaff, caller);
+            stateMachine.recordAuditLog(saved, saved.getStatus(), saved.getStatus(), actorId);
+            recordReassignmentAudit(saved.getAppointment(), saved, actorId, priorProviderId,
+                    resolvedProvider != null ? resolvedProvider.getId() : null, mode, cleanReason);
+
+            TenantQueueTicket initialized = ticketRepository.findByIdWithDetails(saved.getId()).orElse(saved);
+            return new CallOutcome(initialized, ticketQueryService.enrichWithQueueMetrics(initialized));
+        });
+
+        broadcastAll(tenantCode, outcome.ticket(), "TICKET_PROVIDER_REASSIGNED");
+        LogContract.info(log, LogDomain.QUEUE, "ticket_provider_reassigned")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(tenantCode)
+                .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
+                .field("autoRoute", autoRoute)
+                .field("provider", outcome.response().getProviderName())
+                .emit();
+        return outcome.response();
+    }
+
+    @Override
+    public TicketResponse immediateIntakeTicket(
+            String ticketId,
+            ImmediateIntakeRequest request,
+            AuthenticatedUser caller
+    ) {
+        boolean autoRoute = request != null && Boolean.TRUE.equals(request.getAutoRoute());
+        String explicitProviderId = (request != null && request.getProviderId() != null && !request.getProviderId().isBlank())
+                ? request.getProviderId().trim()
+                : null;
+        if (autoRoute && explicitProviderId != null) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    "Không thể đồng thời chỉ định chuyên viên thay thế và bật chế độ tự động phân bổ."
+            );
+        }
+
+        String tenantCode = resolveCurrentTenantCode();
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        LocalTime nowTime = now.toLocalTime();
+        String cleanReason = (request != null && request.getReason() != null && !request.getReason().isBlank())
+                ? request.getReason().trim()
+                : null;
+
+        CallOutcome outcome = executeInTransaction(status -> {
+            TenantQueueTicket ticket = findTicketOrThrow(ticketId);
+            Integer expectedVersion = request != null ? request.getExpectedVersion() : null;
+            stateMachine.assertValidImmediateIntake(ticket, expectedVersion);
+
+            String priorProviderId = ticket.getProvider() != null ? ticket.getProvider().getId() : null;
+            String excludedAppointmentId = ticket.getAppointment() != null ? ticket.getAppointment().getId() : null;
+            Integer serviceDuration = ticket.getService() != null ? ticket.getService().getStandardDuration() : null;
+            String serviceId = ticket.getService().getId();
+
+            TenantStaff specialist;
+            ProviderAssignmentMode auditMode = null;
+            if (autoRoute) {
+                specialist = specialistDispatchService.selectOrValidateSpecialist(
+                        serviceId, null, today, nowTime, serviceDuration, excludedAppointmentId
+                );
+                auditMode = ProviderAssignmentMode.AUTO_ROUTE;
+            } else if (explicitProviderId != null) {
+                specialist = specialistDispatchService.selectOrValidateSpecialist(
+                        serviceId, explicitProviderId, today, nowTime, serviceDuration, excludedAppointmentId
+                );
+                if (!Objects.equals(priorProviderId, specialist.getId())) {
+                    auditMode = ProviderAssignmentMode.SPECIFIC;
+                }
+            } else if (priorProviderId != null) {
+                specialist = specialistDispatchService.selectOrValidateSpecialist(
+                        serviceId, priorProviderId, today, nowTime, serviceDuration, excludedAppointmentId
+                );
+            } else {
+                specialist = specialistDispatchService.selectOrValidateSpecialist(
+                        serviceId, null, today, nowTime, serviceDuration, excludedAppointmentId
+                );
+            }
+
+            TicketStatus prevStatus = ticket.getStatus();
+            TenantStaff counterStaff = resolveCounterStaff(
+                    request != null ? request.getCounterStaffId() : null, caller
+            );
+
+            ticket.setStatus(TicketStatus.SERVING);
+            ticket.setProvider(specialist);
+            if (ticket.getCounterStaff() == null && counterStaff != null) {
+                ticket.setCounterStaff(counterStaff);
+            }
+            if (request != null && request.getCounterLabel() != null && !request.getCounterLabel().isBlank()) {
+                ticket.setCounterLabel(request.getCounterLabel().trim());
+            }
+            if (ticket.getCalledAt() == null) {
+                ticket.setCalledAt(now);
+            }
+            ticket.setServedAt(now);
+
+            TenantQueueTicket saved = saveAndFlushSafe(ticket);
+
+            if (auditMode != null && saved.getAppointment() != null && appointmentRepository != null) {
+                saved.getAppointment().setRequestedProvider(specialist);
+                appointmentRepository.save(saved.getAppointment());
+            }
+
+            String actorId = resolveActorId(counterStaff, caller);
+            stateMachine.recordAuditLog(saved, prevStatus, TicketStatus.SERVING, actorId);
+            if (auditMode != null) {
+                recordReassignmentAudit(saved.getAppointment(), saved, actorId, priorProviderId,
+                        specialist.getId(), auditMode, cleanReason);
+            }
+
+            TenantQueueTicket initialized = ticketRepository.findByIdWithDetails(saved.getId()).orElse(saved);
+            return new CallOutcome(initialized, ticketQueryService.enrichWithQueueMetrics(initialized));
+        });
+
+        broadcastAll(tenantCode, outcome.ticket(), "TICKET_SERVING");
+        LogContract.info(log, LogDomain.QUEUE, "ticket_immediate_intake")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(tenantCode)
+                .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
+                .field("provider", outcome.response().getProviderName())
+                .emit();
+        return outcome.response();
+    }
+
+    @Override
+    public TicketResponse immediateIntakeAppointment(ImmediateIntakeRequest request, AuthenticatedUser caller) {
+        if (request == null
+                || ((request.getAppointmentId() == null || request.getAppointmentId().isBlank())
+                        && (request.getQrToken() == null || request.getQrToken().isBlank()))) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    "Vui lòng cung cấp appointmentId hoặc qrToken để tiếp nhận ngay khách đặt lịch."
+            );
+        }
+        boolean autoRoute = Boolean.TRUE.equals(request.getAutoRoute());
+        String explicitProviderId = (request.getProviderId() != null && !request.getProviderId().isBlank())
+                ? request.getProviderId().trim()
+                : null;
+        if (autoRoute && explicitProviderId != null) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    "Không thể đồng thời chỉ định chuyên viên thay thế và bật chế độ tự động phân bổ."
+            );
+        }
+        if (ticketValidator == null || ticketSequenceGenerator == null) {
+            throw new TicketException(TicketErrorCode.INVALID_TICKET_STATE, "Dịch vụ cấp vé chưa sẵn sàng.");
+        }
+
+        String tenantCode = resolveCurrentTenantCode();
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+        LocalTime nowTime = now.toLocalTime();
+
+        TenantReceptionPoint receptionPoint = null;
+        if (request.getReceptionQrToken() != null && !request.getReceptionQrToken().isBlank()
+                && receptionQrTokenService != null) {
+            receptionPoint = receptionQrTokenService.validateAndResolveToken(request.getReceptionQrToken());
+        }
+
+        IssueTicketRequest validationReq = IssueTicketRequest.builder()
+                .appointmentId(request.getAppointmentId())
+                .qrToken(request.getQrToken())
+                .receptionQrToken(request.getReceptionQrToken())
+                .build();
+        TenantAppointment appointment = ticketValidator.validateAppointmentForCheckIn(validationReq, today);
+
+        if (appointment.getStatus() == AppointmentStatus.CHECKED_IN) {
+            Optional<TenantQueueTicket> existingTicket = ticketRepository.findByAppointmentIdWithDetails(appointment.getId());
+            if (existingTicket.isPresent()) {
+                return immediateIntakeTicket(existingTicket.get().getId(), request, caller);
+            }
+        }
+
+        if (receptionPoint != null && receptionPoint.getService() != null
+                && appointment.getService() != null
+                && !receptionPoint.getService().getId().equals(appointment.getService().getId())) {
+            throw new CheckInException(CheckInErrorCode.SERVICE_MISMATCH_WITH_RECEPTION);
+        }
+
+        TenantService service = ticketValidator.validateActiveService(
+                appointment.getService() != null ? appointment.getService().getId() : null
+        );
+        ticketValidator.validateTenantDailyTicketQuota(tenantCode, today);
+
+        String cleanReason = (request.getReason() != null && !request.getReason().isBlank())
+                ? request.getReason().trim()
+                : null;
+        final TenantReceptionPoint resolvedReceptionPoint = receptionPoint;
+        String lockOwnerToken = ticketSequenceGenerator.acquireTicketLock(tenantCode, service.getId(), today);
+
+        CallOutcome outcome;
+        try {
+            outcome = executeInTransaction(status -> {
+                Optional<TenantQueueTicket> existingInsideLock =
+                        ticketRepository.findByAppointmentIdWithDetails(appointment.getId());
+                if (existingInsideLock.isPresent()) {
+                    TenantQueueTicket existing = existingInsideLock.get();
+                    if (existing.getStatus() == TicketStatus.SERVING) {
+                        return new CallOutcome(existing, ticketQueryService.enrichWithQueueMetrics(existing));
+                    }
+                    throw new QueueException(QueueErrorCode.ACTIVE_TICKET_IN_QUEUE);
+                }
+
+                String priorProviderId = appointment.getRequestedProvider() != null
+                        ? appointment.getRequestedProvider().getId()
+                        : null;
+
+                // Validate & select free specialist BEFORE consuming a ticket sequence or mutating appointment
+                TenantStaff specialist;
+                ProviderAssignmentMode auditMode = null;
+                if (autoRoute) {
+                    specialist = specialistDispatchService.selectOrValidateSpecialist(
+                            service.getId(), null, today, nowTime, service.getStandardDuration(), appointment.getId()
+                    );
+                    auditMode = ProviderAssignmentMode.AUTO_ROUTE;
+                } else if (explicitProviderId != null) {
+                    specialist = specialistDispatchService.selectOrValidateSpecialist(
+                            service.getId(), explicitProviderId, today, nowTime, service.getStandardDuration(), appointment.getId()
+                    );
+                    if (!Objects.equals(priorProviderId, specialist.getId())) {
+                        auditMode = ProviderAssignmentMode.SPECIFIC;
+                    }
+                } else if (priorProviderId != null) {
+                    specialist = specialistDispatchService.selectOrValidateSpecialist(
+                            service.getId(), priorProviderId, today, nowTime, service.getStandardDuration(), appointment.getId()
+                    );
+                } else {
+                    specialist = specialistDispatchService.selectOrValidateSpecialist(
+                            service.getId(), null, today, nowTime, service.getStandardDuration(), appointment.getId()
+                    );
+                }
+
+                GeneratedTicketNumber generated = ticketSequenceGenerator.nextTicketNumber(tenantCode, service, today);
+                TenantStaff counterStaff = resolveCounterStaff(request.getCounterStaffId(), caller);
+                String counterLabel = (request.getCounterLabel() != null && !request.getCounterLabel().isBlank())
+                        ? request.getCounterLabel().trim()
+                        : null;
+
+                TenantQueueTicket ticket = TenantQueueTicket.builder()
+                        .id(UUID.randomUUID().toString())
+                        .ticketCode(generated.ticketCode())
+                        .sequenceNumber(generated.sequenceNumber())
+                        .workDate(today)
+                        .service(service)
+                        .appointment(appointment)
+                        .provider(specialist)
+                        .counterStaff(counterStaff)
+                        .counterLabel(counterLabel)
+                        .receptionPoint(resolvedReceptionPoint)
+                        .customerName(appointment.getCustomerName())
+                        .customerPhone(appointment.getCustomerPhone())
+                        .customerType(TicketCustomerType.APPOINTMENT)
+                        .status(TicketStatus.SERVING)
+                        .recallCount(0)
+                        .autoCompleted(false)
+                        .approachingAlertSent(false)
+                        .issuedAt(now)
+                        .calledAt(now)
+                        .servedAt(now)
+                        .build();
+
+                TenantQueueTicket saved = saveAndFlushSafe(ticket);
+
+                if (appointmentRepository != null) {
+                    if (auditMode != null) {
+                        appointment.setRequestedProvider(specialist);
+                    }
+                    appointment.setStatus(AppointmentStatus.CHECKED_IN);
+                    appointmentRepository.save(appointment);
+                }
+
+                String actorId = resolveActorId(counterStaff, caller);
+                stateMachine.recordAuditLog(saved, TicketStatus.WAITING, TicketStatus.SERVING, actorId);
+                if (auditMode != null) {
+                    recordReassignmentAudit(appointment, saved, actorId, priorProviderId,
+                            specialist.getId(), auditMode, cleanReason);
+                }
+
+                TenantQueueTicket initialized = ticketRepository.findByIdWithDetails(saved.getId()).orElse(saved);
+                return new CallOutcome(initialized, ticketQueryService.enrichWithQueueMetrics(initialized));
+            });
+        } finally {
+            ticketSequenceGenerator.releaseTicketLock(tenantCode, service.getId(), today, lockOwnerToken);
+        }
+
+        if (cacheService != null) {
+            try {
+                long todayTotal = ticketRepository.countByWorkDate(today);
+                cacheService.setCachedCount(ValkeyKeyConstant.tenantTodayTicketsKey(tenantCode), todayTotal, Duration.ofSeconds(60));
+            } catch (Exception ex) {
+                LogContract.warn(log, LogDomain.QUEUE, "telemetry_cache_refresh")
+                        .outcome(LogOutcome.DEGRADED)
+                        .tenant(tenantCode)
+                        .cause(ex)
+                        .emit();
+            }
+        }
+        if (dashboardAnalyticsSyncService != null && outcome.ticket() != null) {
+            try {
+                dashboardAnalyticsSyncService.onTicketIssued(tenantCode, outcome.ticket());
+            } catch (Exception ex) {
+                LogContract.warn(log, LogDomain.QUEUE, "dashboard_analytics_hook")
+                        .outcome(LogOutcome.DEGRADED)
+                        .tenant(tenantCode)
+                        .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
+                        .cause(ex)
+                        .emit();
+            }
+        }
+
+        broadcastAll(tenantCode, outcome.ticket(), "TICKET_SERVING");
+        LogContract.info(log, LogDomain.QUEUE, "appointment_immediate_intake")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(tenantCode)
+                .entity("ticket", maskSensitiveId(outcome.response().getTicketCode()))
+                .field("appointmentCode", appointment.getAppointmentCode())
                 .field("provider", outcome.response().getProviderName())
                 .emit();
         return outcome.response();
@@ -519,18 +957,51 @@ public class TenantQueueCallingServiceImpl extends BaseService implements Tenant
             LocalTime nowTime
     ) {
         String serviceId = ticket.getService().getId();
+        Integer serviceDuration = ticket.getService().getStandardDuration();
+        String excludedAppointmentId = ticket.getAppointment() != null ? ticket.getAppointment().getId() : null;
         if (requestedProviderId != null && !requestedProviderId.isBlank()) {
-            return specialistDispatchService.selectOrValidateSpecialist(serviceId, requestedProviderId, today, nowTime);
+            return specialistDispatchService.selectOrValidateSpecialist(
+                    serviceId, requestedProviderId, today, nowTime, serviceDuration, excludedAppointmentId
+            );
         }
         if (ticket.getProvider() != null && ticket.getProvider().getId() != null) {
             try {
                 return specialistDispatchService.selectOrValidateSpecialist(
-                        serviceId, ticket.getProvider().getId(), today, nowTime);
+                        serviceId, ticket.getProvider().getId(), today, nowTime, serviceDuration, excludedAppointmentId
+                );
             } catch (QueueException ex) {
                 // Preferred specialist unavailable -> seamlessly fall back to auto-assignment.
             }
         }
-        return specialistDispatchService.selectOrValidateSpecialist(serviceId, null, today, nowTime);
+        return specialistDispatchService.selectOrValidateSpecialist(
+                serviceId, null, today, nowTime, serviceDuration, excludedAppointmentId
+        );
+    }
+
+    private void recordReassignmentAudit(
+            TenantAppointment appointment,
+            TenantQueueTicket ticket,
+            String actorId,
+            String previousProviderId,
+            String newProviderId,
+            ProviderAssignmentMode mode,
+            String reason
+    ) {
+        if (reassignmentAuditRepository == null) {
+            return;
+        }
+        String safeActor = (actorId != null && !actorId.isBlank()) ? actorId.trim() : "COUNTER_STAFF";
+        TenantProviderReassignmentAudit audit = TenantProviderReassignmentAudit.builder()
+                .id(UUID.randomUUID().toString())
+                .appointment(appointment)
+                .ticket(ticket)
+                .actorId(safeActor)
+                .previousProviderId(previousProviderId)
+                .newProviderId(newProviderId)
+                .assignmentMode(mode)
+                .reason(reason)
+                .build();
+        reassignmentAuditRepository.save(audit);
     }
 
     private TenantQueueTicket findTicketOrThrow(String ticketId) {

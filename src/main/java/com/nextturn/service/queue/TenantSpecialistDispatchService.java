@@ -27,6 +27,30 @@ public interface TenantSpecialistDispatchService {
     TenantStaff selectOrValidateSpecialist(String serviceId, String requestedProviderId, LocalDate workDate, LocalTime currentTime);
 
     /**
+     * Validates an explicitly chosen specialist or automatically selects the least-loaded
+     * available in-shift specialist for the given service, enforcing upcoming appointment
+     * reservation windows so walk-ins or other customers do not collide with imminent bookings.
+     *
+     * @param serviceId              target service UUID
+     * @param requestedProviderId    optional explicit specialist UUID (null/blank for auto-balance)
+     * @param workDate               operational date
+     * @param currentTime            current local time
+     * @param serviceDurationMinutes expected service duration in minutes (used for reservation buffer)
+     * @param excludedAppointmentId  optional appointment UUID being served/intaken (never blocks itself)
+     * @return selected eligible specialist
+     */
+    default TenantStaff selectOrValidateSpecialist(
+            String serviceId,
+            String requestedProviderId,
+            LocalDate workDate,
+            LocalTime currentTime,
+            Integer serviceDurationMinutes,
+            String excludedAppointmentId
+    ) {
+        return selectOrValidateSpecialist(serviceId, requestedProviderId, workDate, currentTime);
+    }
+
+    /**
      * Lists in-shift certified specialists with live workload metrics for Kanban boards.
      */
     List<SpecialistLoadResponse> getSpecialistWorkloads(String serviceId, LocalDate workDate, LocalTime currentTime);
