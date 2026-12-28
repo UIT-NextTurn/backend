@@ -50,6 +50,10 @@ public class TenantSettings {
     @Builder.Default
     private SpecialistSelectionMode specialistSelectionMode = SpecialistSelectionMode.NONE;
 
+    @Column(name = "time_zone", length = 64, nullable = false)
+    @Builder.Default
+    private String timeZone = "UTC";
+
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;

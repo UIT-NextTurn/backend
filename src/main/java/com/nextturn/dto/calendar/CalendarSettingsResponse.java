@@ -36,6 +36,9 @@ public class CalendarSettingsResponse {
     @Schema(description = "Whether customers may pick a preferred specialist (NONE or OPTIONAL)", example = "NONE")
     private SpecialistSelectionMode specialistSelectionMode;
 
+    @Schema(description = "IANA timezone identifier for the tenant facility", example = "UTC")
+    private String timeZone;
+
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     @Schema(description = "Last settings modification timestamp")
     private LocalDateTime updatedAt;
@@ -52,6 +55,9 @@ public class CalendarSettingsResponse {
                 .specialistSelectionMode(settings.getSpecialistSelectionMode() != null
                         ? settings.getSpecialistSelectionMode()
                         : SpecialistSelectionMode.NONE)
+                .timeZone(settings.getTimeZone() != null && !settings.getTimeZone().isBlank()
+                        ? settings.getTimeZone()
+                        : "UTC")
                 .updatedAt(settings.getUpdatedAt())
                 .build();
     }

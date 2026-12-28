@@ -38,13 +38,15 @@ spring:
     properties:
       hibernate:
         format_sql: ${SPRING_JPA_FORMAT_SQL:false}
+        jdbc:
+          time_zone: ${HIBERNATE_JDBC_TIME_ZONE:UTC}
 
   # -------------------------------------------------------------------
   # Jackson Date/Time Formatting
   # -------------------------------------------------------------------
   jackson:
     date-format: "yyyy-MM-dd HH:mm:ss"
-    time-zone: ${APP_TIMEZONE:Asia/Ho_Chi_Minh}
+    time-zone: ${APP_TIMEZONE:UTC}
 
   # -------------------------------------------------------------------
   # Flyway Database Migration Configuration

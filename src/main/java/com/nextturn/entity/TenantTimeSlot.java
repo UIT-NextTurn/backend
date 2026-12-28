@@ -17,6 +17,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -56,6 +57,12 @@ public class TenantTimeSlot {
 
     @Column(name = "slot_end", nullable = false)
     private LocalTime slotEnd;
+
+    @Column(name = "slot_start_at")
+    private Instant slotStartAt;
+
+    @Column(name = "slot_end_at")
+    private Instant slotEndAt;
 
     @Column(name = "capacity_per_slot", nullable = false)
     @Builder.Default

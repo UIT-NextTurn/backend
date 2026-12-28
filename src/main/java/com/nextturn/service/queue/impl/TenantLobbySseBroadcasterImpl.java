@@ -19,8 +19,10 @@ import com.nextturn.infrastructure.sse.SseResponseHeadersInterceptor;
 import com.nextturn.infrastructure.sse.SseSubscriptionHelper;
 import com.nextturn.infrastructure.sse.TenantSseConnectionLimiter;
 import com.nextturn.repository.ticket.TenantQueueTicketRepository;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
 import com.nextturn.service.queue.TenantLobbySseBroadcaster;
 import com.nextturn.service.queue.TenantTicketStateMachine;
+import com.nextturn.util.TenantTimeUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +36,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +68,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
 
     private final TenantQueueTicketRepository ticketRepository;
     private final TenantTicketStateMachine stateMachine;
+    private TenantCalendarSettingsService calendarSettingsService;
     private TenantSseConnectionLimiter connectionLimiter;
     private Clock clock = Clock.systemDefaultZone();
     private int replayBufferSize = SseEventReplayBuffer.DEFAULT_MAX_EVENTS_PER_CHANNEL;
@@ -129,6 +133,11 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
     }
 
     @Autowired(required = false)
+    public void setCalendarSettingsService(TenantCalendarSettingsService calendarSettingsService) {
+        this.calendarSettingsService = calendarSettingsService;
+    }
+
+    @Autowired(required = false)
     public void setHeartbeatExecutor(SseHeartbeatExecutor heartbeatExecutor) {
         this.heartbeatExecutor = heartbeatExecutor;
     }
@@ -163,7 +172,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             slotCleanups.put(emitter, () -> connectionLimiter.releaseTenantSlot(key));
         }
 
-        LocalDate today = LocalDate.now(clock);
+        LocalDate today = resolveTenantToday(key);
         String channelKey = lobbyChannelKey(key, today);
         recordTenantChannel(key, channelKey);
         markObserved(key);
@@ -253,7 +262,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             return;
         }
 
-        LocalDate today = LocalDate.now(clock);
+        LocalDate today = resolveTenantToday(key);
         String channelKey = lobbyChannelKey(key, today);
         recordTenantChannel(key, channelKey);
 
@@ -343,6 +352,26 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
         String eventName = event.eventName() != null ? event.eventName()
                 : (event.payload() != null ? event.payload().getEventType() : "lobby-update");
         return SseSubscriptionHelper.deliverLiveIfNewer(emitter, lastDeliveredSeq, eventName, event);
+    }
+
+    private LocalDate resolveTenantToday(String tenantCode) {
+        if (calendarSettingsService == null) {
+            return LocalDate.now(clock);
+        }
+        String previousTenant = TenantContextHolder.getTenantCode();
+        try {
+            if (tenantCode != null && !tenantCode.isBlank()) {
+                TenantContextHolder.setTenantCode(tenantCode);
+            }
+            ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
+            return LocalDate.now(clock.withZone(tenantZone));
+        } finally {
+            if (previousTenant != null) {
+                TenantContextHolder.setTenantCode(previousTenant);
+            } else {
+                TenantContextHolder.clear();
+            }
+        }
     }
 
     private LobbyDisplayResponse buildLobbySnapshotWithTenantContext(String tenantCode, LocalDate workDate) {
@@ -441,7 +470,6 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
         replayBuffer.sweepExpiredChannels();
         sweepExpiredObservationWindows();
 
-        LocalDate today = LocalDate.now(clock);
         List<Runnable> heartbeatTasks = new ArrayList<>();
         AtomicInteger sent = new AtomicInteger(0);
 
@@ -451,6 +479,7 @@ public class TenantLobbySseBroadcasterImpl implements TenantLobbySseBroadcaster 
             if (emitters == null || emitters.isEmpty()) {
                 continue;
             }
+            LocalDate today = resolveTenantToday(key);
             rolloverWorkDateIfNeeded(key, emitters, today, lobbyChannelKey(key, today));
             for (SseEmitter emitter : emitters) {
                 heartbeatTasks.add(() -> {

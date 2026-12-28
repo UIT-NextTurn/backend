@@ -37,6 +37,9 @@ public interface TenantTimeSlotRepository extends JpaRepository<TenantTimeSlot, 
             @Param("status") TimeSlotStatus status
     );
 
+    @Query("SELECT ts FROM TenantTimeSlot ts JOIN FETCH ts.service s WHERE ts.workDate >= :workDate")
+    List<TenantTimeSlot> findByWorkDateGreaterThanEqual(@Param("workDate") LocalDate workDate);
+
     @Query("SELECT ts FROM TenantTimeSlot ts WHERE ts.service.id = :serviceId AND ts.workDate = :workDate AND ts.slotStart = :slotStart AND ts.slotEnd = :slotEnd")
     Optional<TenantTimeSlot> findByServiceIdAndWorkDateAndSlotStartAndSlotEnd(
             @Param("serviceId") String serviceId,

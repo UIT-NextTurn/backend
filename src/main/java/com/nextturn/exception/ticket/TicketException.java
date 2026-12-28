@@ -14,4 +14,12 @@ public class TicketException extends AppException {
     public TicketException(TicketErrorCode errorCode, String customMessage) {
         super(errorCode, customMessage);
     }
+
+    public TicketException(TicketErrorCode errorCode, Object data) {
+        super(errorCode, data);
+    }
+
+    public TicketException(TicketErrorCode errorCode, String customMessage, Object data) {
+        super(errorCode, customMessage, data);
+    }
 }

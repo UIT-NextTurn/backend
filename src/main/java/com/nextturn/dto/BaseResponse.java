@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 import org.springframework.data.domain.Page;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 
@@ -27,7 +28,7 @@ import java.util.List;
 public class BaseResponse<T> {
 
     @Builder.Default
-    private LocalDateTime timestamp = LocalDateTime.now();
+    private LocalDateTime timestamp = LocalDateTime.now(ZoneOffset.UTC);
 
     private int status;
     private boolean success;
@@ -125,6 +126,16 @@ public class BaseResponse<T> {
                 .success(false)
                 .errorCode(errorCode)
                 .message(message)
+                .build();
+    }
+
+    public static <T> BaseResponse<T> error(int status, String message, String errorCode, T data) {
+        return BaseResponse.<T>builder()
+                .status(status)
+                .success(false)
+                .errorCode(errorCode)
+                .message(message)
+                .data(data)
                 .build();
     }
 

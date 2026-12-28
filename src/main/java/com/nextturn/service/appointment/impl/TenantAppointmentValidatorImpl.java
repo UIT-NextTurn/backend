@@ -9,11 +9,18 @@ import com.nextturn.exception.appointment.AppointmentException;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
 import com.nextturn.service.appointment.TenantAppointmentValidator;
+import com.nextturn.service.calendar.TenantCalendarSettingsService;
+import com.nextturn.util.TenantTimeUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 /**
@@ -25,18 +32,33 @@ public class TenantAppointmentValidatorImpl implements TenantAppointmentValidato
 
     private final TenantAppointmentRepository appointmentRepository;
     private final TenantTimeSlotRepository timeSlotRepository;
+    private final TenantCalendarSettingsService calendarSettingsService;
+    private final Clock clock;
+
+    @Autowired
+    public TenantAppointmentValidatorImpl(
+            TenantAppointmentRepository appointmentRepository,
+            TenantTimeSlotRepository timeSlotRepository,
+            @Autowired(required = false) TenantCalendarSettingsService calendarSettingsService,
+            @Autowired(required = false) Clock clock
+    ) {
+        this.appointmentRepository = appointmentRepository;
+        this.timeSlotRepository = timeSlotRepository;
+        this.calendarSettingsService = calendarSettingsService;
+        this.clock = clock != null ? clock : Clock.systemUTC();
+    }
 
     public TenantAppointmentValidatorImpl(
             TenantAppointmentRepository appointmentRepository,
             TenantTimeSlotRepository timeSlotRepository
     ) {
-        this.appointmentRepository = appointmentRepository;
-        this.timeSlotRepository = timeSlotRepository;
+        this(appointmentRepository, timeSlotRepository, null, Clock.systemUTC());
     }
 
     @Override
     public void validateAdvanceBookingWindow(LocalDate appointmentDate, int maxAdvanceDays) {
-        LocalDate today = LocalDate.now();
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
+        LocalDate today = LocalDate.now(clock.withZone(tenantZone));
         if (appointmentDate.isBefore(today) || appointmentDate.isAfter(today.plusDays(maxAdvanceDays))) {
             throw new AppointmentException(
                     AppointmentErrorCode.BOOKING_WINDOW_INVALID,
@@ -77,8 +99,9 @@ public class TenantAppointmentValidatorImpl implements TenantAppointmentValidato
 
     @Override
     public void validateMinLeadTime(TenantTimeSlot slot, int minLeadTimeHours, LocalDateTime now) {
-        LocalDateTime slotStartDateTime = LocalDateTime.of(slot.getWorkDate(), slot.getSlotStart());
-        if (slotStartDateTime.isBefore(now.plusHours(minLeadTimeHours))) {
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
+        Instant slotStartAt = TenantTimeUtils.resolveSlotStartInstant(slot, tenantZone);
+        if (slotStartAt != null && slotStartAt.isBefore(Instant.now(clock).plus(minLeadTimeHours, ChronoUnit.HOURS))) {
             throw new AppointmentException(
                     AppointmentErrorCode.LEAD_TIME_VIOLATED,
                     String.format(
@@ -129,8 +152,12 @@ public class TenantAppointmentValidatorImpl implements TenantAppointmentValidato
         if (slot.getWorkDate() == null || slot.getSlotStart() == null) {
             return false;
         }
-        LocalDateTime appointmentStart = LocalDateTime.of(slot.getWorkDate(), slot.getSlotStart());
-        long remainingMinutes = Duration.between(LocalDateTime.now(), appointmentStart).toMinutes();
+        ZoneId tenantZone = TenantTimeUtils.resolveTenantZoneId(calendarSettingsService);
+        Instant appointmentStart = TenantTimeUtils.resolveSlotStartInstant(slot, tenantZone);
+        if (appointmentStart == null) {
+            return false;
+        }
+        long remainingMinutes = Duration.between(Instant.now(clock), appointmentStart).toMinutes();
         return remainingMinutes >= (cancellationDeadlineHours * 60L);
     }
 
