@@ -45,7 +45,7 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
     private static final int SESSION_BYTE_LENGTH = 32;
     private static final long MIN_TTL_SECONDS = 60L;
     private static final long MAX_TTL_SECONDS = 86_400L;
-    private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 1_800L;
+    private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 7_200L;
     private static final long REVOCATION_TTL_SECONDS = 86_400L;
     private static final int MAX_FALLBACK_ENTRIES = 10_000;
     private static final String HASH_ALGORITHM = "SHA-256";
@@ -65,13 +65,13 @@ public class DashboardStreamSessionServiceImpl implements DashboardStreamSession
             @Autowired(required = false) StringRedisTemplate redisTemplate,
             @Autowired(required = false) ObjectMapper objectMapper,
             @Value("${nextturn.sse.stream-session.ttl-seconds:36000}") long configuredTtlSeconds,
-            @Value("${nextturn.sse.stream-session.idle-timeout-seconds:1800}") long configuredIdleTimeoutSeconds
+            @Value("${nextturn.sse.stream-session.idle-timeout-seconds:7200}") long configuredIdleTimeoutSeconds
     ) {
         this(redisTemplate, objectMapper, Clock.systemDefaultZone(), configuredTtlSeconds, configuredIdleTimeoutSeconds);
     }
 
     /**
-     * Backwards-compatible constructor defaulting the idle timeout to 30 minutes.
+     * Backwards-compatible constructor defaulting the idle timeout to 2 hours.
      */
     public DashboardStreamSessionServiceImpl(
             StringRedisTemplate redisTemplate,
