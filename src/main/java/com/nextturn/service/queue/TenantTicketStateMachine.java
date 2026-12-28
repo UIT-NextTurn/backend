@@ -23,6 +23,18 @@ public interface TenantTicketStateMachine {
     void assertValidTransition(TenantQueueTicket ticket, TicketStatus targetStatus, Integer expectedVersion);
 
     /**
+     * Validates that {@code ticket} is in {@code WAITING} or {@code CALLING} and matches
+     * {@code expectedVersion} (if supplied) for consensual Service Point reassignment.
+     */
+    void assertValidProviderReassignment(TenantQueueTicket ticket, Integer expectedVersion);
+
+    /**
+     * Validates that {@code ticket} is in {@code WAITING} or {@code CALLING} and matches
+     * {@code expectedVersion} (if supplied) for direct immediate intake into {@code SERVING}.
+     */
+    void assertValidImmediateIntake(TenantQueueTicket ticket, Integer expectedVersion);
+
+    /**
      * Appends an immutable audit log entry for a ticket state transition (Section 3.16).
      */
     void recordAuditLog(TenantQueueTicket ticket, TicketStatus previousState, TicketStatus newState, String actorId);

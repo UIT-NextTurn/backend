@@ -3,6 +3,7 @@ package com.nextturn.service.appointment.impl;
 import com.nextturn.dto.appointment.AppointmentResponse;
 import com.nextturn.dto.appointment.CancelAppointmentRequest;
 import com.nextturn.dto.appointment.CreateAppointmentRequest;
+import com.nextturn.dto.appointment.ReassignAppointmentProviderRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
 import com.nextturn.dto.calendar.CalendarSettingsResponse;
 import com.nextturn.dto.calendar.SlotHoldingResponse;
@@ -10,10 +11,12 @@ import com.nextturn.dto.calendar.TimeSlotResponse;
 import com.nextturn.entity.CentralGlobalUserAppointment;
 import com.nextturn.entity.CentralTenant;
 import com.nextturn.entity.TenantAppointment;
+import com.nextturn.entity.TenantProviderReassignmentAudit;
 import com.nextturn.entity.TenantService;
 import com.nextturn.entity.TenantStaff;
 import com.nextturn.entity.TenantTimeSlot;
 import com.nextturn.enums.AppointmentStatus;
+import com.nextturn.enums.ProviderAssignmentMode;
 import com.nextturn.enums.SpecialistSelectionMode;
 import com.nextturn.enums.StaffRole;
 import com.nextturn.enums.StaffStatus;
@@ -22,6 +25,8 @@ import com.nextturn.exception.appointment.AppointmentErrorCode;
 import com.nextturn.exception.appointment.AppointmentException;
 import com.nextturn.exception.calendar.CalendarErrorCode;
 import com.nextturn.exception.calendar.CalendarException;
+import com.nextturn.exception.queue.QueueErrorCode;
+import com.nextturn.exception.queue.QueueException;
 import com.nextturn.repository.appointment.CentralGlobalUserAppointmentRepository;
 import com.nextturn.repository.appointment.TenantAppointmentRepository;
 import com.nextturn.repository.auth.CentralTenantRepository;
@@ -29,6 +34,7 @@ import com.nextturn.repository.calendar.TenantShiftRepository;
 import com.nextturn.repository.calendar.TenantTimeSlotRepository;
 import com.nextturn.repository.staff.TenantStaffRepository;
 import com.nextturn.repository.staff.TenantStaffServiceRepository;
+import com.nextturn.repository.ticket.TenantProviderReassignmentAuditRepository;
 import com.nextturn.service.BaseService;
 import com.nextturn.service.appointment.TenantAppointmentCodeGenerator;
 import com.nextturn.service.appointment.TenantAppointmentNotificationService;
@@ -40,6 +46,7 @@ import com.nextturn.service.calendar.TenantTimeSlotGeneratorService;
 import com.nextturn.service.calendar.TenantTimeSlotHoldingService;
 import com.nextturn.service.calendar.TenantTimeSlotQueryService;
 import com.nextturn.service.notification.EmailService;
+import com.nextturn.service.queue.TenantSpecialistDispatchService;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
@@ -81,6 +88,8 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     private TenantStaffRepository staffRepository;
     private TenantShiftRepository shiftRepository;
     private TenantStaffServiceRepository staffServiceRepository;
+    private TenantSpecialistDispatchService specialistDispatchService;
+    private TenantProviderReassignmentAuditRepository reassignmentAuditRepository;
 
     @Autowired(required = false)
     public void setStaffRepository(TenantStaffRepository staffRepository) {
@@ -95,6 +104,16 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
     @Autowired(required = false)
     public void setStaffServiceRepository(TenantStaffServiceRepository staffServiceRepository) {
         this.staffServiceRepository = staffServiceRepository;
+    }
+
+    @Autowired(required = false)
+    public void setSpecialistDispatchService(TenantSpecialistDispatchService specialistDispatchService) {
+        this.specialistDispatchService = specialistDispatchService;
+    }
+
+    @Autowired(required = false)
+    public void setReassignmentAuditRepository(TenantProviderReassignmentAuditRepository reassignmentAuditRepository) {
+        this.reassignmentAuditRepository = reassignmentAuditRepository;
     }
 
     @Autowired(required = false)
@@ -448,6 +467,118 @@ public class TenantAppointmentServiceImpl extends BaseService implements TenantA
                 .field("newDate", result.newDate())
                 .emit();
         return AppointmentResponse.fromEntity(result.appointment(), tenantCode, tenantName, canModify);
+    }
+
+    @Override
+    public AppointmentResponse reassignAppointmentProvider(
+            String appointmentIdentifier,
+            ReassignAppointmentProviderRequest request,
+            String actorId
+    ) {
+        if (request == null) {
+            throw new AppointmentException(AppointmentErrorCode.INVALID_CUSTOMER_INFO, "Yêu cầu chuyển chuyên viên không được để trống.");
+        }
+        boolean autoRoute = Boolean.TRUE.equals(request.getAutoRoute());
+        String targetProviderId = (request.getProviderId() != null && !request.getProviderId().isBlank())
+                ? request.getProviderId().trim()
+                : null;
+        if (autoRoute && targetProviderId != null) {
+            throw new AppointmentException(
+                    AppointmentErrorCode.INVALID_CUSTOMER_INFO,
+                    "Không thể đồng thời chỉ định chuyên viên thay thế và bật chế độ tự động phân bổ."
+            );
+        }
+        if (!autoRoute && targetProviderId == null) {
+            throw new AppointmentException(
+                    AppointmentErrorCode.INVALID_CUSTOMER_INFO,
+                    "Vui lòng chọn chuyên viên thay thế hoặc bật chế độ tự động phân bổ."
+            );
+        }
+
+        String tenantCode = resolveCurrentTenantCode();
+        CentralTenant centralTenant = resolveCentralTenant(tenantCode);
+        String tenantName = centralTenant != null ? centralTenant.getTenantName() : tenantCode;
+        int cancelDeadlineHours = resolveCancellationDeadlineHours();
+        LocalDateTime now = LocalDateTime.now();
+        String safeActor = (actorId != null && !actorId.isBlank()) ? actorId.trim() : "COUNTER_STAFF";
+        String cleanReason = (request.getReason() != null && !request.getReason().isBlank())
+                ? request.getReason().trim()
+                : null;
+
+        TenantAppointment updated = executeInTransaction(status -> {
+            String cleanId = appointmentIdentifier != null ? appointmentIdentifier.trim() : "";
+            TenantAppointment appointment = appointmentRepository.findByIdWithDetails(cleanId)
+                    .or(() -> appointmentRepository.findByAppointmentCodeIgnoreCase(cleanId))
+                    .orElseThrow(() -> new AppointmentException(AppointmentErrorCode.APPOINTMENT_NOT_FOUND));
+
+            if (appointment.getStatus() != AppointmentStatus.CONFIRMED) {
+                throw new AppointmentException(AppointmentErrorCode.APPOINTMENT_NOT_CONFIRMED);
+            }
+
+            String priorProviderId = appointment.getRequestedProvider() != null
+                    ? appointment.getRequestedProvider().getId()
+                    : null;
+
+            TenantStaff resolvedProvider = null;
+            ProviderAssignmentMode mode;
+            if (autoRoute) {
+                mode = ProviderAssignmentMode.AUTO_ROUTE;
+            } else {
+                mode = ProviderAssignmentMode.SPECIFIC;
+                TenantService service = appointment.getService();
+                if (service == null || service.getId() == null) {
+                    throw new QueueException(QueueErrorCode.SPECIALIST_NOT_AVAILABLE);
+                }
+                if (specialistDispatchService != null) {
+                    resolvedProvider = specialistDispatchService.selectOrValidateSpecialist(
+                            service.getId(),
+                            targetProviderId,
+                            now.toLocalDate(),
+                            now.toLocalTime(),
+                            service.getStandardDuration(),
+                            appointment.getId()
+                    );
+                } else if (shiftRepository != null) {
+                    resolvedProvider = shiftRepository.findActiveSpecialistsInShiftForService(
+                                    service.getId(), now.toLocalDate(), now.toLocalTime()
+                            ).stream()
+                            .filter(st -> st.getId().equals(targetProviderId))
+                            .findFirst()
+                            .orElseThrow(() -> new QueueException(QueueErrorCode.SPECIALIST_NOT_AVAILABLE));
+                } else {
+                    throw new QueueException(QueueErrorCode.SPECIALIST_NOT_AVAILABLE);
+                }
+            }
+
+            appointment.setRequestedProvider(resolvedProvider);
+            TenantAppointment saved = appointmentRepository.save(appointment);
+
+            if (reassignmentAuditRepository != null) {
+                TenantProviderReassignmentAudit audit = TenantProviderReassignmentAudit.builder()
+                        .id(UUID.randomUUID().toString())
+                        .appointment(saved)
+                        .actorId(safeActor)
+                        .previousProviderId(priorProviderId)
+                        .newProviderId(resolvedProvider != null ? resolvedProvider.getId() : null)
+                        .assignmentMode(mode)
+                        .reason(cleanReason)
+                        .build();
+                reassignmentAuditRepository.save(audit);
+            }
+
+            initializeLazyAssociations(saved);
+            return saved;
+        });
+
+        boolean canModify = validator.canCustomerModifyAppointment(updated, cancelDeadlineHours);
+        LogContract.info(log, LogDomain.APPOINTMENT, "appointment_provider_reassigned")
+                .outcome(LogOutcome.SUCCESS)
+                .tenant(tenantCode)
+                .entity("appointment", updated.getAppointmentCode())
+                .field("autoRoute", autoRoute)
+                .field("newProviderId", updated.getRequestedProvider() != null ? updated.getRequestedProvider().getId() : "AUTO_ROUTE")
+                .emit();
+        return AppointmentResponse.fromEntity(updated, tenantCode, tenantName, canModify);
     }
 
     // =========================================================================

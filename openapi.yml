@@ -2794,6 +2794,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BaseResponseAppointmentResponse'
+  /api/v1/appointments/{appointmentId}/provider:
+    patch:
+      tags:
+      - Tenant & Customer Appointments
+      operationId: reassignAppointmentProvider
+      summary: Chuyển chuyên viên phụ trách cho cuộc hẹn đã xác nhận trước khi check-in
+      description: Allows Counter Staff or Tenant Admin to consensually reassign a CONFIRMED appointment to another eligible in-shift specialist or switch it to pooled auto-routing, recording an audit trail entry.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      - name: appointmentId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReassignAppointmentProviderRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseAppointmentResponse'
+        '409':
+          description: Conflict (target Service Point is off-shift, uncertified, inactive, busy, or reserved)
   /api/v1/customer/appointments:
     get:
       tags:
@@ -3474,6 +3505,94 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BaseResponseTicketResponse'
+  /api/v1/queue/immediate-intake:
+    post:
+      tags:
+      - Counter Queue Calling (FSM)
+      operationId: immediateIntakeAppointment
+      summary: Check-in và tiếp nhận ngay khách đặt lịch vào phục vụ
+      description: Atomically checks in an arriving CONFIRMED appointment and transitions the customer directly to SERVING on an available Service Point (explicit or auto-routed) without losing Appointment-to-Ticket linkage.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImmediateIntakeRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTicketResponse'
+        '409':
+          description: Conflict (target Service Point is off-shift, uncertified, inactive, busy, or reserved)
+  /api/v1/queue/tickets/{ticketId}/provider:
+    patch:
+      tags:
+      - Counter Queue Calling (FSM)
+      operationId: reassignTicketProvider
+      summary: Chuyển chuyên viên phụ trách cho vé đang chờ hoặc đang gọi
+      description: Consensually reassigns a WAITING or CALLING ticket to another eligible in-shift Specialist or switches it to pooled auto-routing, persisting an audit entry and broadcasting SSE updates.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      - name: ticketId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReassignTicketProviderRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTicketResponse'
+        '409':
+          description: Conflict (stale optimistic version or target Service Point unavailable/busy)
+  /api/v1/queue/tickets/{ticketId}/immediate-intake:
+    post:
+      tags:
+      - Counter Queue Calling (FSM)
+      operationId: immediateIntakeTicket
+      summary: Tiếp nhận ngay vé đang chờ/đang gọi vào phục vụ
+      description: Admits a WAITING or CALLING ticket directly into SERVING on an available Service Point (explicit or auto-routed) with optimistic locking and C_MAX = 1 enforcement.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      - name: ticketId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImmediateIntakeRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTicketResponse'
+        '409':
+          description: Conflict (stale optimistic version or target Service Point unavailable/busy)
 
   # ============================================================================
   # 19. Public Lobby Queue Display (PublicLobbyQueueController)
@@ -6189,6 +6308,17 @@ components:
         receptionQrToken:
           type: string
           description: Optional dynamic/static reception point QR token scanned at the lobby
+        overrideProviderId:
+          type: string
+          description: Optional consensual Service Point override (eligible in-shift Specialist UUID)
+        autoRoute:
+          type: boolean
+          default: false
+          description: When true, clears the appointed Service Point and switches to pooled auto-routing
+        reassignmentReason:
+          type: string
+          maxLength: 500
+          description: Optional operational reason when reassigning Service Point during check-in
     AppointmentResponse:
       type: object
       description: Detailed appointment response including service, slot, QR check-in payload, and modification flags
@@ -7652,6 +7782,75 @@ components:
           type: integer
           format: int32
           description: Expected optimistic lock version for concurrency control (returns 409 Conflict if stale)
+    ReassignAppointmentProviderRequest:
+      type: object
+      description: Request payload to reassign a CONFIRMED appointment's Service Point before check-in
+      properties:
+        providerId:
+          type: string
+          description: Target eligible Specialist staff UUID (required when autoRoute is false)
+        autoRoute:
+          type: boolean
+          default: false
+          description: When true, clears the appointed Service Point and switches to pooled auto-routing
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional operational reason for consensual reassignment
+    ReassignTicketProviderRequest:
+      type: object
+      description: Request payload to reassign a WAITING or CALLING queue ticket's Service Point
+      properties:
+        providerId:
+          type: string
+          description: Target eligible Specialist staff UUID (required when autoRoute is false)
+        autoRoute:
+          type: boolean
+          default: false
+          description: When true, clears the locked Service Point and switches to pooled auto-routing
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional operational reason for consensual reassignment
+        expectedVersion:
+          type: integer
+          format: int32
+          description: Expected optimistic lock version for concurrency control (returns 409 Conflict if stale)
+    ImmediateIntakeRequest:
+      type: object
+      description: Request payload to immediately admit an arriving Booking Customer into SERVING
+      properties:
+        appointmentId:
+          type: string
+          description: CONFIRMED appointment UUID or code (used for atomic check-in + immediate intake)
+        qrToken:
+          type: string
+          description: Appointment QR token (alternative to appointmentId)
+        receptionQrToken:
+          type: string
+          description: Optional dynamic/static reception point QR token scanned at the lobby
+        providerId:
+          type: string
+          description: Optional explicit target Specialist staff UUID
+        autoRoute:
+          type: boolean
+          default: false
+          description: When true, auto-routes to the least-loaded free Service Point
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional operational reason when consensually reassigning Service Point
+        counterStaffId:
+          type: string
+          description: Optional counter staff UUID override (defaults to authenticated staff)
+        counterLabel:
+          type: string
+          description: Optional counter label shown on Lobby Display
+          example: Quầy 1
+        expectedVersion:
+          type: integer
+          format: int32
+          description: Expected optimistic lock version (used when admitting an existing WAITING/CALLING ticket)
     ServiceOutcomeBreakdown:
       type: object
       properties:

@@ -7,8 +7,10 @@ import com.nextturn.dto.BaseResponse;
 import com.nextturn.dto.appointment.AppointmentResponse;
 import com.nextturn.dto.appointment.CancelAppointmentRequest;
 import com.nextturn.dto.appointment.CreateAppointmentRequest;
+import com.nextturn.dto.appointment.ReassignAppointmentProviderRequest;
 import com.nextturn.dto.appointment.RescheduleAppointmentRequest;
 import com.nextturn.infrastructure.security.annotation.CurrentUser;
+import com.nextturn.infrastructure.security.annotation.RequireStaff;
 import com.nextturn.infrastructure.security.principal.AuthenticatedUser;
 import com.nextturn.service.appointment.TenantAppointmentService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,6 +20,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -142,5 +145,25 @@ public class TenantAppointmentController extends BaseController {
         boolean isStaff = isStaffUser(currentUser);
         AppointmentResponse response = appointmentService.rescheduleAppointment(appointmentId, request, userId, isStaff);
         return ResponseEntity.ok(BaseResponse.ok("Đổi khung giờ lịch hẹn thành công", response));
+    }
+
+    @PatchMapping(AppointmentEndpointConstant.APPOINTMENT_REASSIGN_PROVIDER)
+    @RequireStaff
+    @Operation(
+            summary = "Chuyển chuyên viên phụ trách cho cuộc hẹn đã xác nhận trước khi check-in",
+            description = "Allows Counter Staff or Tenant Admin to consensually reassign a CONFIRMED appointment to another eligible in-shift specialist or switch it to pooled auto-routing, recording an audit trail entry."
+    )
+    public ResponseEntity<BaseResponse<AppointmentResponse>> reassignAppointmentProvider(
+            @RequestHeader(value = TenantHeaderConstant.X_TENANT_CODE_HEADER, required = false) String headerTenantCode,
+            @PathVariable String appointmentId,
+            @Valid @RequestBody ReassignAppointmentProviderRequest request,
+            @CurrentUser AuthenticatedUser currentUser
+    ) {
+        ensureTenantContext(headerTenantCode);
+        String actorId = currentUser != null
+                ? (currentUser.email() != null ? currentUser.email() : currentUser.userId())
+                : "COUNTER_STAFF";
+        AppointmentResponse response = appointmentService.reassignAppointmentProvider(appointmentId, request, actorId);
+        return ResponseEntity.ok(BaseResponse.ok("Cập nhật chuyên viên phụ trách cuộc hẹn thành công", response));
     }
 }

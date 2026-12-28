@@ -65,6 +65,42 @@ public class TenantTicketStateMachineImpl implements TenantTicketStateMachine {
     }
 
     @Override
+    public void assertValidProviderReassignment(TenantQueueTicket ticket, Integer expectedVersion) {
+        if (ticket == null) {
+            throw new TicketException(TicketErrorCode.TICKET_NOT_FOUND);
+        }
+        if (expectedVersion != null && !Objects.equals(expectedVersion, ticket.getVersion())) {
+            throw new QueueException(QueueErrorCode.VERSION_CONFLICT);
+        }
+        TicketStatus currentStatus = ticket.getStatus();
+        if (currentStatus != TicketStatus.WAITING && currentStatus != TicketStatus.CALLING) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    String.format("Chỉ có thể chuyển chuyên viên cho vé đang ở trạng thái WAITING hoặc CALLING (hiện tại: %s).",
+                            currentStatus)
+            );
+        }
+    }
+
+    @Override
+    public void assertValidImmediateIntake(TenantQueueTicket ticket, Integer expectedVersion) {
+        if (ticket == null) {
+            throw new TicketException(TicketErrorCode.TICKET_NOT_FOUND);
+        }
+        if (expectedVersion != null && !Objects.equals(expectedVersion, ticket.getVersion())) {
+            throw new QueueException(QueueErrorCode.VERSION_CONFLICT);
+        }
+        TicketStatus currentStatus = ticket.getStatus();
+        if (currentStatus != TicketStatus.WAITING && currentStatus != TicketStatus.CALLING) {
+            throw new TicketException(
+                    TicketErrorCode.INVALID_TICKET_STATE,
+                    String.format("Không thể tiếp nhận ngay vé [%s] từ trạng thái %s sang SERVING.",
+                            ticket.getTicketCode(), currentStatus)
+            );
+        }
+    }
+
+    @Override
     public void recordAuditLog(TenantQueueTicket ticket, TicketStatus previousState, TicketStatus newState, String actorId) {
         if (auditLogRepository == null || ticket == null) {
             return;

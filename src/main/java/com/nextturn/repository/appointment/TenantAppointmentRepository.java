@@ -113,4 +113,26 @@ public interface TenantAppointmentRepository extends JpaRepository<TenantAppoint
             @Param("fromDate") java.time.LocalDate fromDate,
             @Param("toDate") java.time.LocalDate toDate
     );
+
+    /**
+     * Finds distinct Service Point (Specialist) IDs reserved by imminent CONFIRMED appointments
+     * within {@code [earliestSlotStart, latestSlotStart]} on {@code workDate}, optionally excluding
+     * a specific appointment (so an appointment never blocks itself during check-in or serve).
+     */
+    @Query("""
+        SELECT DISTINCT a.requestedProvider.id FROM TenantAppointment a
+        JOIN a.slot s
+        WHERE a.status = 'CONFIRMED'
+          AND a.requestedProvider IS NOT NULL
+          AND s.workDate = :workDate
+          AND s.slotStart >= :earliestSlotStart
+          AND s.slotStart <= :latestSlotStart
+          AND (:excludedAppointmentId IS NULL OR a.id != :excludedAppointmentId)
+    """)
+    List<String> findReservedProviderIdsForWindow(
+            @Param("workDate") java.time.LocalDate workDate,
+            @Param("earliestSlotStart") java.time.LocalTime earliestSlotStart,
+            @Param("latestSlotStart") java.time.LocalTime latestSlotStart,
+            @Param("excludedAppointmentId") String excludedAppointmentId
+    );
 }

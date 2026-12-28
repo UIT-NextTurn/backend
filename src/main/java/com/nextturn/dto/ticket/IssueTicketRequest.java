@@ -38,4 +38,18 @@ public class IssueTicketRequest {
     @Size(max = 150, message = "Họ và tên khách hàng không được vượt quá 150 ký tự")
     @Schema(description = "Optional customer full name", example = "Nguyễn Văn Khách")
     private String customerName;
+
+    @Schema(description = "Optional consensual Service Point override (eligible in-shift Specialist UUID)")
+    private String overrideProviderId;
+
+    @Schema(description = "When true, clears the appointed Service Point and switches to pooled auto-routing", defaultValue = "false")
+    @Builder.Default
+    private Boolean autoRoute = false;
+
+    @Size(max = 500, message = "Lý do chuyển chuyên viên không được vượt quá 500 ký tự")
+    @Schema(description = "Optional operational reason when reassigning Service Point during check-in")
+    private String reassignmentReason;
+
+    @Schema(description = "Optional staff actor identifier recorded in reassignment audit logs")
+    private String actorId;
 }
