@@ -459,6 +459,238 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Nonce replay detected (AUTH_024)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/public/tenants/{tenantCode}/widget-config:
+    get:
+      tags:
+      - Public Widget Config
+      operationId: getPublicWidgetConfig
+      summary: Get public non-secret widget configuration for an active tenant
+      description: Returns tenant widget integration readiness, public widgetApiKey, hasSecret flag, and normalized allowedOrigins for CSP frame-ancestors. Never exposes widgetSecretKey.
+      security: []
+      parameters:
+      - name: tenantCode
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Public widget config retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponsePublicWidgetConfigResponse'
+        '403':
+          description: Tenant facility is not active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Tenant not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/tenant/admin/widget:
+    get:
+      tags:
+      - Tenant Widget Configuration
+      operationId: getTenantAdminWidgetConfig
+      summary: Get current tenant's widget configuration and allowed origins
+      description: Returns public widgetApiKey, hasSecret status, and registered allowed origins for the authenticated Tenant Admin's facility.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+
+  /api/v1/tenant/admin/widget/domains:
+    post:
+      tags:
+      - Tenant Widget Configuration
+      operationId: addTenantAdminWidgetAllowedDomain
+      summary: Add a whitelisted business website origin for widget embedding
+      description: Validates and stores a normalized origin (https://domain[:port] or http://localhost[:port]) in central__allowed_domains.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddWidgetAllowedDomainRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+        '400':
+          description: Invalid origin format (TENANT_023)
+        '409':
+          description: Duplicate allowed origin (TENANT_022)
+
+  /api/v1/tenant/admin/widget/domains/{domainId}:
+    delete:
+      tags:
+      - Tenant Widget Configuration
+      operationId: removeTenantAdminWidgetAllowedDomain
+      summary: Remove a whitelisted business website origin
+      description: Deletes an allowed domain record owned by the authenticated tenant.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      - name: domainId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+        '404':
+          description: Allowed domain not found (TENANT_024)
+
+  /api/v1/tenant/admin/widget/rotate-secret:
+    post:
+      tags:
+      - Tenant Widget Configuration
+      operationId: rotateTenantAdminWidgetSecret
+      summary: Rotate widget HMAC secret key
+      description: Generates a fresh widgetSecretKey (and initializes widgetApiKey if missing) and returns the new secret once.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/RequiredTenantCodeHeader'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseRotateWidgetSecretResponse'
+
+  /api/v1/central/tenants/{tenantId}/widget:
+    get:
+      tags:
+      - Tenant Management
+      operationId: getCentralTenantWidgetConfig
+      summary: Get a tenant's widget configuration and allowed origins (Superadmin)
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+
+  /api/v1/central/tenants/{tenantId}/widget/domains:
+    post:
+      tags:
+      - Tenant Management
+      operationId: addCentralTenantWidgetAllowedDomain
+      summary: Add a whitelisted website origin for a tenant (Superadmin)
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddWidgetAllowedDomainRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+
+  /api/v1/central/tenants/{tenantId}/widget/domains/{domainId}:
+    delete:
+      tags:
+      - Tenant Management
+      operationId: removeCentralTenantWidgetAllowedDomain
+      summary: Remove a whitelisted website origin for a tenant (Superadmin)
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: domainId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseTenantWidgetConfigResponse'
+
+  /api/v1/central/tenants/{tenantId}/widget/rotate-secret:
+    post:
+      tags:
+      - Tenant Management
+      operationId: rotateCentralTenantWidgetSecret
+      summary: Rotate a tenant's widget HMAC secret key (Superadmin)
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponseRotateWidgetSecretResponse'
 
   # ============================================================================
   # 4. Authentication & Tenant SSO (TenantIdpController)
@@ -7107,13 +7339,125 @@ components:
           description: HMAC-SHA256 hex or Base64 signature computed over canonical payload using tenant's widget_secret_key
         originDomain:
           type: string
-          description: Optional explicit host website domain for origin verification
+          description: Optional explicit host website domain or origin for origin verification
           example: https://clinic-saigon.vn
+        nonce:
+          type: string
+          description: Optional single-use random nonce (16-128 URL-safe chars) enabling 8-field HMAC verification with server-side replay protection
+          example: n0nc3_random_value_123456
       required:
       - externalMemberId
       - fullName
       - signature
       - timestamp
+    AddWidgetAllowedDomainRequest:
+      type: object
+      properties:
+        domainName:
+          type: string
+          maxLength: 255
+          description: Authorized business website origin (https://domain[:port] or http://localhost[:port])
+          example: https://clinic-saigon.vn
+      required:
+      - domainName
+    WidgetAllowedDomainResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        domainName:
+          type: string
+        normalizedOrigin:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    PublicWidgetConfigResponse:
+      type: object
+      properties:
+        tenantCode:
+          type: string
+        tenantName:
+          type: string
+        configured:
+          type: boolean
+        widgetApiKey:
+          type: string
+          nullable: true
+        hasSecret:
+          type: boolean
+        allowedOrigins:
+          type: array
+          items:
+            type: string
+    TenantWidgetConfigResponse:
+      type: object
+      properties:
+        tenantId:
+          type: string
+        tenantCode:
+          type: string
+        tenantName:
+          type: string
+        configured:
+          type: boolean
+        widgetApiKey:
+          type: string
+          nullable: true
+        hasSecret:
+          type: boolean
+        allowedOrigins:
+          type: array
+          items:
+            type: string
+        domains:
+          type: array
+          items:
+            $ref: '#/components/schemas/WidgetAllowedDomainResponse'
+    RotateWidgetSecretResponse:
+      type: object
+      properties:
+        tenantId:
+          type: string
+        tenantCode:
+          type: string
+        widgetApiKey:
+          type: string
+        widgetSecretKey:
+          type: string
+    BaseResponsePublicWidgetConfigResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        statusCode:
+          type: integer
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/PublicWidgetConfigResponse'
+    BaseResponseTenantWidgetConfigResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        statusCode:
+          type: integer
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TenantWidgetConfigResponse'
+    BaseResponseRotateWidgetSecretResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        statusCode:
+          type: integer
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/RotateWidgetSecretResponse'
     FeedbackFormInitResponse:
       type: object
       description: Service context loaded for rendering the public CSAT feedback form

@@ -34,7 +34,10 @@ public enum TenantErrorCode implements BaseErrorCode {
     TENANT_ALREADY_ACTIVE("TENANT_018", "Cơ sở này đã ở trạng thái hoạt động (ACTIVE).", HttpStatus.BAD_REQUEST),
     TENANT_NOT_PENDING_APPROVAL("TENANT_019", "Cơ sở không ở trạng thái chờ phê duyệt (PENDING_APPROVAL).", HttpStatus.BAD_REQUEST),
     REJECTION_REASON_REQUIRED("TENANT_020", "Lý do từ chối đăng ký cơ sở là bắt buộc.", HttpStatus.BAD_REQUEST),
-    TENANT_NOT_SUSPENDED("TENANT_021", "Cơ sở không ở trạng thái tạm ngừng (SUSPENDED).", HttpStatus.BAD_REQUEST);
+    TENANT_NOT_SUSPENDED("TENANT_021", "Cơ sở không ở trạng thái tạm ngừng (SUSPENDED).", HttpStatus.BAD_REQUEST),
+    WIDGET_DOMAIN_ALREADY_EXISTS("TENANT_022", "Tên miền hoặc địa chỉ gốc này đã tồn tại trong danh sách được phép nhúng.", HttpStatus.CONFLICT),
+    INVALID_WIDGET_ORIGIN("TENANT_023", "Địa chỉ gốc (origin) không hợp lệ. Chỉ chấp nhận định dạng https://domain[:port] hoặc http://localhost[:port], không chứa đường dẫn hay ký tự đại diện.", HttpStatus.BAD_REQUEST),
+    WIDGET_DOMAIN_NOT_FOUND("TENANT_024", "Không tìm thấy tên miền được phép nhúng tương ứng với cơ sở này.", HttpStatus.NOT_FOUND);
 
     private final String code;
     private final String message;

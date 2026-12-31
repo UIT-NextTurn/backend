@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Spring Data JPA repository for {@link CentralAllowedDomain} management in the master schema.
@@ -21,6 +22,16 @@ public interface CentralAllowedDomainRepository extends JpaRepository<CentralAll
      * @return list of allowed domain records
      */
     List<CentralAllowedDomain> findByTenantId(String tenantId);
+
+    /**
+     * Finds all whitelisted domains registered for a specific tenant facility ordered chronologically.
+     */
+    List<CentralAllowedDomain> findByTenantIdOrderByCreatedAtAsc(String tenantId);
+
+    /**
+     * Finds a single allowed domain owned by a specific tenant.
+     */
+    Optional<CentralAllowedDomain> findByIdAndTenantId(String id, String tenantId);
 
     /**
      * Checks if a domain is explicitly whitelisted for a tenant facility.
