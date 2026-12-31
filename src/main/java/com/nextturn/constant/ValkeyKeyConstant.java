@@ -371,4 +371,18 @@ public final class ValkeyKeyConstant {
     public static String sseRevokedUserKey(String userId) {
         return SSE_REVOKED_USER_PREFIX + (userId != null ? userId.trim() : "");
     }
+
+    /**
+     * Key prefix enforcing single-use Widget SSO nonces within the replay window (360s TTL).
+     */
+    public static final String WIDGET_SSO_NONCE_PREFIX = "nextturn:widget:nonce:";
+
+    /**
+     * Formats the Redis key for consuming a single-use Widget SSO nonce per tenant.
+     */
+    public static String widgetSsoNonceKey(String tenantCode, String nonce) {
+        String cleanCode = tenantCode != null ? tenantCode.trim().toLowerCase() : "";
+        String cleanNonce = nonce != null ? nonce.trim() : "";
+        return WIDGET_SSO_NONCE_PREFIX + cleanCode + ":" + cleanNonce;
+    }
 }

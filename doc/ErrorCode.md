@@ -39,6 +39,10 @@
 | OTP_DAILY_LIMIT_EXCEEDED | AUTH_018 | Daily limit of 5 verification codes reached for this contact. Please try again after 24 hours. |
 | WIDGET_KEY_INVALID | AUTH_019 | Invalid or unrecognized widget integration key |
 | UNAUTHORIZED_ORIGIN_DOMAIN | AUTH_020 | Website domain is not authorized to embed the widget for this facility |
+| WIDGET_SIGNATURE_INVALID | AUTH_021 | Chữ ký bảo mật không hợp lệ hoặc dữ liệu đã bị sửa đổi. Vui lòng xác thực bằng mã OTP. |
+| WIDGET_SIGNATURE_EXPIRED | AUTH_022 | Phiên làm việc đã hết hạn. Vui lòng tải lại trang hoặc xác thực bằng mã OTP. |
+| SESSION_REVOKED | AUTH_023 | Dashboard stream session has been revoked |
+| WIDGET_NONCE_REPLAYED | AUTH_024 | Phiên xác thực tiện ích đã được sử dụng. Vui lòng khởi tạo lại kết nối. |
 
 ## Tenant (`TenantErrorCode`)
 
@@ -65,6 +69,9 @@
 | TENANT_NOT_PENDING_APPROVAL | TENANT_019 | Cơ sở không ở trạng thái chờ phê duyệt (PENDING_APPROVAL). |
 | REJECTION_REASON_REQUIRED | TENANT_020 | Lý do từ chối đăng ký cơ sở là bắt buộc. |
 | TENANT_NOT_SUSPENDED | TENANT_021 | Cơ sở không ở trạng thái tạm ngừng (SUSPENDED). |
+| WIDGET_DOMAIN_ALREADY_EXISTS | TENANT_022 | Tên miền hoặc địa chỉ gốc này đã tồn tại trong danh sách được phép nhúng. |
+| INVALID_WIDGET_ORIGIN | TENANT_023 | Địa chỉ gốc (origin) không hợp lệ. Chỉ chấp nhận định dạng https://domain[:port] hoặc http://localhost[:port], không chứa đường dẫn hay ký tự đại diện. |
+| WIDGET_DOMAIN_NOT_FOUND | TENANT_024 | Không tìm thấy tên miền được phép nhúng tương ứng với cơ sở này. |
 
 ## Queue (`QueueErrorCode`)
 

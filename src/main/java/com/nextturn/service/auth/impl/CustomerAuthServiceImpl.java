@@ -1,5 +1,6 @@
 package com.nextturn.service.auth.impl;
 
+import com.nextturn.constant.ValkeyKeyConstant;
 import com.nextturn.dto.auth.AuthTokenResponse;
 import com.nextturn.dto.auth.CustomerOtpResponse;
 import com.nextturn.dto.auth.CustomerSendOtpRequest;
@@ -24,18 +25,20 @@ import com.nextturn.service.auth.OtpService;
 import com.nextturn.infrastructure.logging.LogContract;
 import com.nextturn.infrastructure.logging.LogDomain;
 import com.nextturn.infrastructure.logging.LogOutcome;
+import com.nextturn.util.WidgetOriginUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Base64;
@@ -43,6 +46,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -60,12 +65,22 @@ import javax.crypto.spec.SecretKeySpec;
 public class CustomerAuthServiceImpl extends BaseService implements CustomerAuthService {
 
     private static final Logger log = LoggerFactory.getLogger(CustomerAuthServiceImpl.class);
+    private static final Pattern WIDGET_NONCE_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{16,128}$");
+    private static final Duration WIDGET_NONCE_TTL = Duration.ofSeconds(360);
+    private static final int MAX_FALLBACK_NONCE_ENTRIES = 10_000;
 
     private final CentralUserRepository centralUserRepository;
     private final OtpService otpService;
     private final KeycloakTokenService keycloakTokenService;
     private final CentralTenantRepository centralTenantRepository;
     private final CentralAllowedDomainRepository centralAllowedDomainRepository;
+    private StringRedisTemplate redisTemplate;
+    private final ConcurrentHashMap<String, Long> fallbackNonceStore = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    public void setRedisTemplate(StringRedisTemplate redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
 
     @Autowired
     public CustomerAuthServiceImpl(
@@ -127,14 +142,9 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             throw new AuthException(AuthErrorCode.TENANT_INACTIVE, "Tenant facility is not active. Status: " + tenant.getStatus());
         }
 
-        // Determine candidate domain from param, Origin header, or Referer header
-        String candidateDomain = extractDomain(originDomainParam);
-        if (candidateDomain == null || candidateDomain.isBlank()) {
-            candidateDomain = extractDomain(originHeader);
-        }
-        if (candidateDomain == null || candidateDomain.isBlank()) {
-            candidateDomain = extractDomain(refererHeader);
-        }
+        // Preserve full origin (scheme + host + port) when available so strict origin whitelist entries match accurately
+        String rawCandidate = resolveRawOriginCandidate(originDomainParam, originHeader, refererHeader);
+        String candidateDomain = extractDomain(rawCandidate);
 
         if (candidateDomain == null || candidateDomain.isBlank()) {
             LogContract.warn(log, LogDomain.AUTH, "widget_origin_missing")
@@ -144,17 +154,22 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             throw new AuthException(AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN, "Origin domain is missing or unverified for widget authentication");
         }
 
+        String candidateForWhitelist = WidgetOriginUtil.extractCanonicalOrigin(rawCandidate);
+        if (candidateForWhitelist == null) {
+            candidateForWhitelist = candidateDomain;
+        }
+
         if (centralAllowedDomainRepository != null) {
             List<CentralAllowedDomain> allowedDomains = centralAllowedDomainRepository.findByTenantId(tenant.getId());
-            if (allowedDomains == null || allowedDomains.isEmpty() || !isDomainWhitelisted(candidateDomain, allowedDomains)) {
+            if (allowedDomains == null || allowedDomains.isEmpty() || !isDomainWhitelisted(candidateForWhitelist, allowedDomains)) {
                 LogContract.warn(log, LogDomain.AUTH, "widget_origin_rejected")
                         .outcome(LogOutcome.REJECTED)
                         .tenant(tenant.getTenantCode())
-                        .field("origin", candidateDomain)
+                        .field("origin", candidateForWhitelist)
                         .emit();
                 throw new AuthException(
                         AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN,
-                        "Website domain [" + candidateDomain + "] is not authorized to embed the widget for facility [" + tenant.getTenantCode() + "]"
+                        "Website domain [" + candidateForWhitelist + "] is not authorized to embed the widget for facility [" + tenant.getTenantCode() + "]"
                 );
             }
         }
@@ -162,8 +177,21 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
         LogContract.info(log, LogDomain.AUTH, "widget_verified")
                 .outcome(LogOutcome.SUCCESS)
                 .tenant(tenant.getTenantCode())
-                .field("origin", candidateDomain)
+                .field("origin", candidateForWhitelist)
                 .emit();
+    }
+
+    private String resolveRawOriginCandidate(String originDomainParam, String originHeader, String refererHeader) {
+        if (originDomainParam != null && !originDomainParam.isBlank()) {
+            return originDomainParam.trim();
+        }
+        if (originHeader != null && !originHeader.isBlank()) {
+            return originHeader.trim();
+        }
+        if (refererHeader != null && !refererHeader.isBlank()) {
+            return refererHeader.trim();
+        }
+        return null;
     }
 
     /**
@@ -195,54 +223,11 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
     }
 
     /**
-     * Checks if a candidate domain matches any registered whitelist entries (supports wildcards).
+     * Checks if a candidate origin or domain matches any registered whitelist entries.
+     * Supports both strict origins ({@code https://clinic.vn[:port]}) and legacy host/wildcard entries.
      */
     public static boolean isDomainWhitelisted(String candidateDomain, List<?> allowedDomains) {
-        if (candidateDomain == null || candidateDomain.isBlank() || allowedDomains == null || allowedDomains.isEmpty()) {
-            return false;
-        }
-        String host = candidateDomain.trim().toLowerCase();
-        if (host.contains("://")) {
-            host = host.substring(host.indexOf("://") + 3);
-        }
-        if (host.contains("/")) {
-            host = host.substring(0, host.indexOf('/'));
-        }
-        String hostWithoutPort = host.contains(":") ? host.substring(0, host.indexOf(':')) : host;
-
-        for (Object entry : allowedDomains) {
-            if (entry == null) {
-                continue;
-            }
-            String domainName;
-            if (entry instanceof CentralAllowedDomain cad) {
-                domainName = cad.getDomainName();
-            } else if (entry instanceof String str) {
-                domainName = str;
-            } else {
-                domainName = entry.toString();
-            }
-            if (domainName == null || domainName.isBlank()) {
-                continue;
-            }
-            String allowed = domainName.trim().toLowerCase();
-            String allowedWithoutPort = allowed.contains(":") ? allowed.substring(0, allowed.indexOf(':')) : allowed;
-
-            if ("*".equals(allowed)) {
-                return true;
-            }
-            if (allowed.equals(host) || allowedWithoutPort.equals(hostWithoutPort)) {
-                return true;
-            }
-            // Check wildcard subdomain: *.example.com matches sub.example.com
-            if (allowedWithoutPort.startsWith("*.")) {
-                String baseDomain = allowedWithoutPort.substring(2);
-                if (hostWithoutPort.endsWith("." + baseDomain) && hostWithoutPort.length() > baseDomain.length() + 1) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return WidgetOriginUtil.isDomainWhitelisted(candidateDomain, allowedDomains);
     }
 
     /**
@@ -389,7 +374,19 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
             throw new AuthException(AuthErrorCode.TENANT_INACTIVE, "Tenant facility is not active. Status: " + tenant.getStatus());
         }
 
-        if (originHeader != null || refererHeader != null || (request.getOriginDomain() != null && !request.getOriginDomain().isBlank())) {
+        String cleanNonce = (request.getNonce() != null && !request.getNonce().isBlank())
+                ? request.getNonce().trim()
+                : null;
+        boolean useEightFieldMode = cleanNonce != null;
+
+        if (useEightFieldMode && !WIDGET_NONCE_PATTERN.matcher(cleanNonce).matches()) {
+            throw new AuthException(AuthErrorCode.INVALID_CREDENTIALS, "Mã phiên xác thực (nonce) không hợp lệ.");
+        }
+
+        if (useEightFieldMode
+                || originHeader != null
+                || refererHeader != null
+                || (request.getOriginDomain() != null && !request.getOriginDomain().isBlank())) {
             validateWidgetIntegration(effectiveWidgetKey, originHeader, refererHeader, request.getOriginDomain());
         }
 
@@ -425,14 +422,37 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
 
         String cleanMemberId = request.getExternalMemberId() != null ? request.getExternalMemberId().trim() : "";
         String cleanFullName = request.getFullName() != null ? request.getFullName().trim() : "";
-        String canonicalPayload = buildCanonicalWidgetPayload(
-                effectiveWidgetKey,
-                cleanMemberId,
-                email != null ? email : "",
-                phone != null ? phone : "",
-                cleanFullName,
-                rawTimestamp
-        );
+        String canonicalPayload;
+        if (useEightFieldMode) {
+            String normalizedOrigin = WidgetOriginUtil.normalizeStrictOrigin(
+                    resolveRawOriginCandidate(request.getOriginDomain(), originHeader, refererHeader)
+            );
+            if (normalizedOrigin == null) {
+                throw new AuthException(
+                        AuthErrorCode.UNAUTHORIZED_ORIGIN_DOMAIN,
+                        "Địa chỉ gốc (originDomain) không hợp lệ cho xác thực Widget SSO."
+                );
+            }
+            canonicalPayload = buildCanonicalWidgetPayloadV2(
+                    effectiveWidgetKey,
+                    cleanMemberId,
+                    email != null ? email : "",
+                    phone != null ? phone : "",
+                    cleanFullName,
+                    rawTimestamp,
+                    normalizedOrigin,
+                    cleanNonce
+            );
+        } else {
+            canonicalPayload = buildCanonicalWidgetPayload(
+                    effectiveWidgetKey,
+                    cleanMemberId,
+                    email != null ? email : "",
+                    phone != null ? phone : "",
+                    cleanFullName,
+                    rawTimestamp
+            );
+        }
 
         if (!verifyHmacSha256Signature(canonicalPayload, secretKey.trim(), request.getSignature().trim())) {
             LogContract.warn(log, LogDomain.SECURITY, "widget_sso_signature_mismatch")
@@ -444,6 +464,15 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
                     AuthErrorCode.WIDGET_SIGNATURE_INVALID,
                     "Chữ ký bảo mật không hợp lệ hoặc dữ liệu đã bị sửa đổi. Vui lòng xác thực bằng mã OTP."
             );
+        }
+
+        // 3b. Enforce single-use nonce consumption after signature verification (prevents replay without allowing unauthenticated nonce DoS)
+        if (useEightFieldMode && !consumeWidgetNonce(tenant.getTenantCode(), cleanNonce)) {
+            LogContract.warn(log, LogDomain.SECURITY, "widget_sso_nonce_replayed")
+                    .outcome(LogOutcome.REJECTED)
+                    .tenant(tenant.getTenantCode())
+                    .emit();
+            throw new AuthException(AuthErrorCode.WIDGET_NONCE_REPLAYED);
         }
 
         // 4. Resolve or create central customer record and update profile attributes (REQ-AUTH-08 Step 5)
@@ -476,6 +505,54 @@ public class CustomerAuthServiceImpl extends BaseService implements CustomerAuth
                 + (phoneNumber != null ? phoneNumber : "") + "|"
                 + (fullName != null ? fullName : "") + "|"
                 + timestamp;
+    }
+
+    /**
+     * Builds the 8-field canonical HMAC payload including host {@code originDomain} and single-use {@code nonce},
+     * allowing the Frontend BFF to forward Business-signed payloads directly without storing {@code widgetSecretKey}.
+     */
+    public static String buildCanonicalWidgetPayloadV2(
+            String widgetApiKey,
+            String externalMemberId,
+            String email,
+            String phoneNumber,
+            String fullName,
+            long timestamp,
+            String originDomain,
+            String nonce
+    ) {
+        return buildCanonicalWidgetPayload(widgetApiKey, externalMemberId, email, phoneNumber, fullName, timestamp)
+                + "|" + (originDomain != null ? originDomain : "")
+                + "|" + (nonce != null ? nonce : "");
+    }
+
+    private boolean consumeWidgetNonce(String tenantCode, String nonce) {
+        String key = ValkeyKeyConstant.widgetSsoNonceKey(tenantCode, nonce);
+        if (redisTemplate != null) {
+            try {
+                Boolean acquired = redisTemplate.opsForValue().setIfAbsent(key, "1", WIDGET_NONCE_TTL);
+                return Boolean.TRUE.equals(acquired);
+            } catch (Exception ex) {
+                LogContract.warn(log, LogDomain.SECURITY, "widget_nonce_valkey_fallback")
+                        .outcome(LogOutcome.DEGRADED)
+                        .tenant(tenantCode)
+                        .cause(ex)
+                        .emit();
+            }
+        }
+        long nowMs = System.currentTimeMillis();
+        if (fallbackNonceStore.size() >= MAX_FALLBACK_NONCE_ENTRIES) {
+            fallbackNonceStore.entrySet().removeIf(entry -> entry.getValue() <= nowMs);
+        }
+        long expiresAtMs = nowMs + WIDGET_NONCE_TTL.toMillis();
+        Long existing = fallbackNonceStore.putIfAbsent(key, expiresAtMs);
+        if (existing == null) {
+            return true;
+        }
+        if (existing <= nowMs) {
+            return fallbackNonceStore.replace(key, existing, expiresAtMs);
+        }
+        return false;
     }
 
     public static String computeHmacSha256Hex(String payload, String secretKey) {

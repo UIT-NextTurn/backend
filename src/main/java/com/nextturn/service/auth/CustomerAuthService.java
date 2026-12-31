@@ -6,8 +6,8 @@ import com.nextturn.dto.auth.CustomerSendOtpRequest;
 import com.nextturn.dto.auth.CustomerVerifyOtpRequest;
 import com.nextturn.dto.auth.CustomerWidgetSsoRequest;
 import com.nextturn.dto.auth.LogoutRequest;
-import com.nextturn.entity.CentralAllowedDomain;
 import com.nextturn.entity.CentralUser;
+import com.nextturn.util.WidgetOriginUtil;
 
 import java.net.URI;
 import java.util.List;
@@ -75,49 +75,6 @@ public interface CustomerAuthService {
     }
 
     static boolean isDomainWhitelisted(String candidateDomain, List<?> allowedDomains) {
-        if (candidateDomain == null || candidateDomain.isBlank() || allowedDomains == null || allowedDomains.isEmpty()) {
-            return false;
-        }
-        String host = candidateDomain.trim().toLowerCase();
-        if (host.contains("://")) {
-            host = host.substring(host.indexOf("://") + 3);
-        }
-        if (host.contains("/")) {
-            host = host.substring(0, host.indexOf('/'));
-        }
-        String hostWithoutPort = host.contains(":") ? host.substring(0, host.indexOf(':')) : host;
-
-        for (Object entry : allowedDomains) {
-            if (entry == null) {
-                continue;
-            }
-            String domainName;
-            if (entry instanceof CentralAllowedDomain cad) {
-                domainName = cad.getDomainName();
-            } else if (entry instanceof String str) {
-                domainName = str;
-            } else {
-                domainName = entry.toString();
-            }
-            if (domainName == null || domainName.isBlank()) {
-                continue;
-            }
-            String allowed = domainName.trim().toLowerCase();
-            String allowedWithoutPort = allowed.contains(":") ? allowed.substring(0, allowed.indexOf(':')) : allowed;
-
-            if ("*".equals(allowed)) {
-                return true;
-            }
-            if (allowed.equals(host) || allowedWithoutPort.equals(hostWithoutPort)) {
-                return true;
-            }
-            if (allowedWithoutPort.startsWith("*.")) {
-                String baseDomain = allowedWithoutPort.substring(2);
-                if (hostWithoutPort.endsWith("." + baseDomain) && hostWithoutPort.length() > baseDomain.length() + 1) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return WidgetOriginUtil.isDomainWhitelisted(candidateDomain, allowedDomains);
     }
 }

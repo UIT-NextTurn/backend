@@ -45,6 +45,9 @@ public class CustomerWidgetSsoRequest {
     @Schema(description = "HMAC-SHA256 hex or Base64 signature computed over canonical payload using tenant's widget_secret_key", requiredMode = Schema.RequiredMode.REQUIRED)
     private String signature;
 
-    @Schema(description = "Optional explicit host website domain for origin verification", example = "https://clinic-saigon.vn")
+    @Schema(description = "Optional explicit host website domain or origin for origin verification", example = "https://clinic-saigon.vn")
     private String originDomain;
+
+    @Schema(description = "Optional single-use random nonce (16-128 URL-safe chars). When provided, enables 8-field HMAC verification (widgetApiKey|externalMemberId|email|phoneNumber|fullName|timestamp|originDomain|nonce) with server-side replay protection.", example = "n0nc3_random_value_123456")
+    private String nonce;
 }
